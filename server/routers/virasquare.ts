@@ -1,5 +1,7 @@
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { parse as parseCookie } from "cookie";
+import { COOKIE_NAME } from "@shared/const";
 import { generateDailyDraft, generateIdeas, generateWeeklyPlan, type ContentFormat, type VisualSystem } from "../contentAi";
 import { calculateStreak, calculateWeeklyProgress } from "../consistency";
 import * as db from "../db";
@@ -9,9 +11,11 @@ import { renderCarouselSlide, renderProductPostCard, renderProductVisual, type P
 import { generateProductSellingPackage } from "../productSellingPackage";
 import { buildRelevantProductHashtagSuggestions, composeInstagramCaption, normalizeProductPostHashtags, parseSavedHashtags } from "../productPostCaption";
 import { protectedProcedure, router } from "../_core/trpc";
+import { createHeartbeatJob, deleteHeartbeatJob } from "../_core/heartbeat";
 import { buildOwnerLearningMemory } from "../businessMemory";
 import { buildInstagramAuthorizeUrl, createOAuthState, createPublishIdempotencyKey, decryptSocialAccessToken, getInstagramLoginConfig, GROUP4A_INSTAGRAM_SCOPES, publicSocialAccount } from "../socialPublishing";
 import { InstagramPublishError, prepareInstagramJpeg, publishInstagramSingleImage, shouldDiscloseInstagramAiGeneration } from "../instagramPublishing";
+import { instagramScheduleCron, validateInstagramScheduleTime } from "../instagramScheduling";
 
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const contentFormatSchema = z.enum(["caption", "carousel", "tip", "promo", "story"]);
@@ -155,6 +159,7 @@ export const viraSquareRouter = router({
         status: attempt.status,
         platform: attempt.platform,
         scheduledFor: attempt.scheduledFor,
+        scheduledTimeZone: attempt.scheduledTimeZone,
         publishedAt: attempt.publishedAt,
         failureCode: attempt.failureCode,
         failureMessage: attempt.failureMessage,
@@ -169,6 +174,46 @@ export const viraSquareRouter = router({
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
     await db.createSocialOAuthSession({ userId: ctx.user.id, platform: "instagram", state, redirectUri: config.redirectUri, requestedScopes: JSON.stringify(GROUP4A_INSTAGRAM_SCOPES), expiresAt });
     return { authorizeUrl: buildInstagramAuthorizeUrl({ appId: config.appId, redirectUri: config.redirectUri, state }) };
+  }),
+  scheduleInstagramPublish: protectedProcedure.input(z.object({ deliverableId: z.number().int().positive(), scheduledFor: z.string().datetime({ offset: true }), timeZone: z.string().trim().min(1).max(100), confirmed: z.literal(true) })).mutation(async ({ ctx, input }) => {
+    let scheduledFor: Date;
+    try { scheduledFor = validateInstagramScheduleTime(new Date(input.scheduledFor)); } catch (error) { throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : "Choose a valid future time for Instagram." }); }
+    const [deliverable, accounts] = await Promise.all([db.getVisualDeliverableById(ctx.user.id, input.deliverableId), db.listSocialAccountsByUserId(ctx.user.id)]);
+    if (!deliverable || deliverable.status !== "ready" || deliverable.type !== "single_post") throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Open a finished single product flyer before scheduling it on Instagram." });
+    const slide = deliverable.slides.find(candidate => candidate.slideNumber === 1 && candidate.assetKey && candidate.assetUrl);
+    if (!slide?.assetKey || !slide.assetUrl) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "This finished flyer has no publishable image yet." });
+    const account = accounts.find(candidate => candidate.platform === "instagram" && candidate.connectionStatus === "connected" && candidate.encryptedAccessToken);
+    if (!account?.encryptedAccessToken) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Connect your Instagram Professional account before scheduling." });
+    const content = deliverable.contentItemId ? await db.getContentItemById(ctx.user.id, deliverable.contentItemId) : undefined;
+    const sellingPackage = await db.getProductSellingPackage(ctx.user.id, deliverable.id);
+    if (!content || !sellingPackage) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Prepare and save this flyer’s selling package before scheduling it." });
+    const savedCaption = content.publishCaptionReviewedAt && content.caption ? composeInstagramCaption(content.caption, parseSavedHashtags(content.hashtags)) : sellingPackage.caption;
+    const previous = await db.getLatestSocialPublishAttemptForSlide(ctx.user.id, account.id, deliverable.id, slide.id);
+    if (previous?.status === "published") return { attempt: previous, alreadyPublished: true };
+    if (previous?.status === "scheduled" || previous?.status === "publishing") throw new TRPCError({ code: "CONFLICT", message: "This flyer already has an active Instagram publish attempt." });
+    const attempt = await db.createSocialPublishAttempt({ userId: ctx.user.id, socialAccountId: account.id, contentItemId: content.id, deliverableId: deliverable.id, visualSlideId: slide.id, platform: "instagram", status: "scheduled", captionSnapshot: savedCaption, assetKey: slide.assetKey, assetUrl: slide.assetUrl, isAiGenerated: shouldDiscloseInstagramAiGeneration({ sourceMode: slide.sourceMode, generationMode: deliverable.generationMode }), idempotencyKey: createPublishIdempotencyKey(), scheduledFor, scheduledTimeZone: input.timeZone, scheduleCronTaskUid: null, providerContainerId: null, providerPostId: null, providerPermalink: null, failureCode: null, failureMessage: null, requestedAt: null, publishedAt: null, cancelledAt: null });
+    if (!attempt) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "ViraSquare could not prepare this schedule. Nothing was sent to Instagram." });
+    const sessionToken = parseCookie(ctx.req.headers.cookie ?? "")[COOKIE_NAME] ?? "";
+    let taskUid: string | undefined;
+    try {
+      const job = await createHeartbeatJob({ name: `instagram-publish-${ctx.user.id}-${attempt.id}`, cron: instagramScheduleCron(scheduledFor), path: "/api/scheduled/instagram-publish", description: `ViraSquare Instagram publish for flyer ${deliverable.id}` }, sessionToken);
+      taskUid = job.taskUid;
+      const saved = await db.updateSocialPublishAttempt(ctx.user.id, attempt.id, { scheduledFor, scheduledTimeZone: input.timeZone, scheduleCronTaskUid: job.taskUid, status: "scheduled" });
+      return { attempt: saved, alreadyPublished: false, nextExecutionAt: job.nextExecutionAt };
+    } catch (error) {
+      if (taskUid) { try { await deleteHeartbeatJob(taskUid, sessionToken); } catch (cleanupError) { console.error("[instagram-schedule] could not clean up orphaned task", cleanupError); } }
+      await db.updateSocialPublishAttempt(ctx.user.id, attempt.id, { status: "failed", failureCode: "schedule_unavailable", failureMessage: error instanceof Error ? error.message : "The schedule could not be created." });
+      throw error;
+    }
+  }),
+  cancelInstagramSchedule: protectedProcedure.input(z.object({ attemptId: z.number().int().positive() })).mutation(async ({ ctx, input }) => {
+    const attempt = await db.getSocialPublishAttemptById(ctx.user.id, input.attemptId);
+    if (!attempt || attempt.platform !== "instagram") throw new TRPCError({ code: "NOT_FOUND", message: "That Instagram schedule was not found." });
+    if (attempt.status === "cancelled") return attempt;
+    if (attempt.status !== "scheduled") throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Only an active scheduled post can be cancelled." });
+    const sessionToken = parseCookie(ctx.req.headers.cookie ?? "")[COOKIE_NAME] ?? "";
+    if (attempt.scheduleCronTaskUid) await deleteHeartbeatJob(attempt.scheduleCronTaskUid, sessionToken);
+    return db.updateSocialPublishAttempt(ctx.user.id, attempt.id, { status: "cancelled", cancelledAt: new Date() });
   }),
   publishInstagramNow: protectedProcedure.input(z.object({ deliverableId: z.number().int().positive(), confirmed: z.literal(true) })).mutation(async ({ ctx, input }) => {
     const [deliverable, accounts] = await Promise.all([db.getVisualDeliverableById(ctx.user.id, input.deliverableId), db.listSocialAccountsByUserId(ctx.user.id)]);

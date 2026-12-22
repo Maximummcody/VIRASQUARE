@@ -11,6 +11,7 @@ import { serveStatic, setupVite } from "./vite";
 import * as db from "../db";
 import { expireArchivedProducts } from "../productArchiveExpiry";
 import { registerInstagramLoginRoutes } from "../instagramLoginRoutes";
+import { registerInstagramScheduledRoutes } from "../instagramScheduledRoutes";
 import { sdk } from "./sdk";
 
 function isPortAvailable(port: number): Promise<boolean> {
@@ -41,6 +42,7 @@ async function startServer() {
   registerStorageProxy(app);
   registerOAuthRoutes(app);
   registerInstagramLoginRoutes(app);
+  registerInstagramScheduledRoutes(app);
   // tRPC API
   app.use(
     "/api/trpc",

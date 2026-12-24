@@ -1,4 +1,4 @@
-import { boolean, index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { boolean, foreignKey, index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -57,6 +57,31 @@ export const businessProfiles = mysqlTable("business_profiles", {
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 }, (table) => [uniqueIndex("business_profile_user_idx").on(table.userId)]);
+
+// Workspace identity is additive. Legacy Business content keeps its existing profile FK.
+export const workspaceKindValues = ["business", "creator"] as const;
+
+export const workspaces = mysqlTable("workspaces", {
+  id: int("id").autoincrement().primaryKey(),
+  userId: int("userId").notNull().references(() => users.id, { onDelete: "cascade" }),
+  kind: mysqlEnum("kind", workspaceKindValues).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, (table) => [uniqueIndex("workspace_user_kind_idx").on(table.userId, table.kind)]);
+
+// A link deletion never deletes the Business profile or its historical content.
+// Server context resolution also checks ownership on BOTH sides and Business kind.
+export const businessWorkspaceProfiles = mysqlTable("business_workspace_profiles", {
+  workspaceId: int("workspaceId").primaryKey().references(() => workspaces.id, { onDelete: "cascade" }),
+  businessProfileId: int("businessProfileId").notNull(),
+}, (table) => [
+  uniqueIndex("workspace_business_profile_idx").on(table.businessProfileId),
+  foreignKey({ name: "workspace_business_profile_fk", columns: [table.businessProfileId], foreignColumns: [businessProfiles.id] }).onDelete("cascade"),
+]);
+
+export type WorkspaceKind = typeof workspaceKindValues[number];
+export type Workspace = typeof workspaces.$inferSelect;
+export type InsertWorkspace = typeof workspaces.$inferInsert;
 
 export const contentFormatValues = ["caption", "carousel", "tip", "promo", "story"] as const;
 export const contentStatusValues = ["planned", "completed"] as const;

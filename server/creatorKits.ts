@@ -3,6 +3,7 @@ import { TRPCError } from "@trpc/server";
 import { and, asc, desc, eq, gt, inArray, lt } from "drizzle-orm";
 import {
   creatorCalendarIdeas,
+  creatorIdeaBank,
   creatorKits,
   creatorKitVersions,
   creatorKitSlides,
@@ -28,7 +29,8 @@ import {
 
 export type CreatorKitSource =
   | { source: "calendar"; ideaId: number }
-  | { source: "alternative"; idea: CreatorKitIdea };
+  | { source: "alternative"; idea: CreatorKitIdea }
+  | { source: "idea_bank"; ideaId: number; expectedRevision: number };
 const leaseMs = 120_000;
 const notFound = () =>
   new TRPCError({
@@ -362,8 +364,10 @@ export async function createCreatorKit(
   source: CreatorKitSource
 ) {
   const ctx = await context(userId);
-  let idea: CreatorKitIdea;
+  let idea: CreatorKitIdea | undefined;
   let calendarIdeaId: number | null = null;
+  let ideaBankId: number | null = null;
+  let ideaBankRevision: number | null = null;
   if (source.source === "calendar") {
     const [ownedIdea] = await ctx.database
       .select()
@@ -383,21 +387,59 @@ export async function createCreatorKit(
       brief: ownedIdea.brief,
     };
     calendarIdeaId = ownedIdea.id;
-  } else {
+  } else if (source.source === "alternative") {
     idea = source.idea;
   }
-  assertPreferredFormat(ctx.aiProfile, idea.format);
-  const sourceKey =
-    calendarIdeaId !== null
-      ? `calendar:${calendarIdeaId}`
-      : `alternative:${createHash("sha256").update(JSON.stringify(idea)).digest("hex")}`;
+  if (idea) assertPreferredFormat(ctx.aiProfile, idea.format);
+  let sourceKey = calendarIdeaId !== null
+    ? `calendar:${calendarIdeaId}`
+    : source.source === "alternative"
+      ? `alternative:${createHash("sha256").update(JSON.stringify(idea)).digest("hex")}`
+      : "";
   const reservation = await ctx.database.transaction(async transaction => {
     // Serialize first kit creation under the existing workspace-owned profile row, not a Business row.
-    await transaction
-      .select({ workspaceId: creatorProfiles.workspaceId })
+    const [lockedProfile] = await transaction
+      .select({ workspaceId: creatorProfiles.workspaceId, preferredFormats: creatorProfiles.preferredFormats })
       .from(creatorProfiles)
       .where(eq(creatorProfiles.workspaceId, ctx.workspaceId))
+      .limit(1)
       .for("update");
+    if (!lockedProfile) throw notFound();
+    if (source.source === "idea_bank") {
+      const [savedIdea] = await transaction
+        .select()
+        .from(creatorIdeaBank)
+        .where(and(
+          eq(creatorIdeaBank.id, source.ideaId),
+          eq(creatorIdeaBank.workspaceId, ctx.workspaceId)
+        ))
+        .limit(1)
+        .for("update");
+      if (!savedIdea) throw notFound();
+      if (savedIdea.status !== "active")
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Restore this saved idea before creating a kit." });
+      if (savedIdea.revision !== source.expectedRevision)
+        throw conflict("This saved idea changed. Refresh it before creating a kit.");
+      let preferredFormats: string[] = [];
+      try {
+        const parsed: unknown = JSON.parse(lockedProfile.preferredFormats ?? "[]");
+        if (Array.isArray(parsed)) preferredFormats = parsed.filter((item): item is string => typeof item === "string");
+      } catch {
+        preferredFormats = [];
+      }
+      if (!preferredFormats.includes(savedIdea.format))
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Choose a format from your saved Creator preferences." });
+      idea = {
+        title: savedIdea.title,
+        objective: savedIdea.objective,
+        format: savedIdea.format,
+        brief: savedIdea.brief,
+      };
+      ideaBankId = savedIdea.id;
+      ideaBankRevision = savedIdea.contentRevision;
+      sourceKey = `idea_bank:${savedIdea.id}:${savedIdea.contentRevision}`;
+    }
+    if (!idea) throw notFound();
     const [existing] = await transaction
       .select()
       .from(creatorKits)
@@ -416,6 +458,8 @@ export async function createCreatorKit(
       source: source.source,
       sourceKey,
       calendarIdeaId,
+      ideaBankId,
+      ideaBankRevision,
       ...idea,
     });
     const kitId = Number(inserted[0].insertId);

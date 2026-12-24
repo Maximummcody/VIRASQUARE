@@ -4,6 +4,7 @@
     { "path": "/creator", "title": "Creator Today" },
     { "path": "/creator/calendar", "title": "Creator Calendar" },
     { "path": "/creator/library", "title": "Creator Library" },
+    { "path": "/creator/ideas", "title": "Creator Idea Bank" },
     { "path": "/creator/kit/:id", "title": "Creator Kit" },
     { "path": "/design-proof/navy/products", "title": "Products Design Proof" },
     { "path": "/design-proof/navy", "title": "Design Proof" }

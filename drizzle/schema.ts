@@ -152,13 +152,40 @@ export const creatorCalendarIdeas = mysqlTable("creator_calendar_ideas", {
   foreignKey({ name: "creator_idea_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
 ]);
 
+export const creatorIdeaBankSourceValues = ["manual", "alternative"] as const;
+export const creatorIdeaBankStatusValues = ["active", "archived"] as const;
+
+export const creatorIdeaBank = mysqlTable("creator_idea_bank", {
+  id: int("id").autoincrement().primaryKey(),
+  workspaceId: int("workspaceId").notNull(),
+  source: mysqlEnum("source", creatorIdeaBankSourceValues).notNull(),
+  sourceKey: varchar("sourceKey", { length: 80 }).notNull(),
+  creationHash: varchar("creationHash", { length: 64 }).notNull(),
+  title: varchar("title", { length: 300 }).notNull(),
+  objective: varchar("objective", { length: 100 }).notNull(),
+  format: mysqlEnum("format", creatorFormatValues).notNull(),
+  brief: text("brief").notNull(),
+  status: mysqlEnum("status", creatorIdeaBankStatusValues).notNull().default("active"),
+  revision: int("revision").notNull().default(0),
+  contentRevision: int("contentRevision").notNull().default(0),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, (table) => [
+  uniqueIndex("creator_idea_bank_source_idx").on(table.workspaceId, table.sourceKey),
+  uniqueIndex("creator_idea_bank_workspace_pair_idx").on(table.id, table.workspaceId),
+  index("creator_idea_bank_owner_status_idx").on(table.workspaceId, table.status, table.id),
+  foreignKey({ name: "creator_idea_bank_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
+]);
+
 export const creatorKits = mysqlTable("creator_kits", {
   id: int("id").autoincrement().primaryKey(),
   workspaceId: int("workspaceId").notNull(),
   userId: int("userId").notNull(),
-  source: mysqlEnum("source", ["calendar", "alternative"]).notNull(),
+  source: mysqlEnum("source", ["calendar", "alternative", "idea_bank"]).notNull(),
   sourceKey: varchar("sourceKey", { length: 80 }).notNull(),
   calendarIdeaId: int("calendarIdeaId"),
+  ideaBankId: int("ideaBankId"),
+  ideaBankRevision: int("ideaBankRevision"),
   title: varchar("title", { length: 300 }).notNull(),
   objective: varchar("objective", { length: 100 }).notNull(),
   format: mysqlEnum("format", ["short_video_kit", "carousel_kit"]).notNull(),
@@ -169,9 +196,11 @@ export const creatorKits = mysqlTable("creator_kits", {
   uniqueIndex("creator_kit_source_idx").on(table.workspaceId, table.sourceKey),
   uniqueIndex("creator_kit_workspace_pair_idx").on(table.id, table.workspaceId),
   index("creator_kit_owner_idx").on(table.workspaceId, table.userId, table.id),
+  index("creator_kit_idea_bank_idx").on(table.ideaBankId, table.workspaceId),
   foreignKey({ name: "creator_kit_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
   foreignKey({ name: "creator_kit_user_fk", columns: [table.userId], foreignColumns: [users.id] }).onDelete("cascade"),
   foreignKey({ name: "creator_kit_idea_fk", columns: [table.calendarIdeaId], foreignColumns: [creatorCalendarIdeas.id] }).onDelete("set null"),
+  foreignKey({ name: "creator_kit_idea_bank_fk", columns: [table.ideaBankId, table.workspaceId], foreignColumns: [creatorIdeaBank.id, creatorIdeaBank.workspaceId] }),
 ]);
 
 export const creatorKitVersions = mysqlTable("creator_kit_versions", {

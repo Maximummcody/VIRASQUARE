@@ -40,6 +40,13 @@ const mocks = vi.hoisted(() => ({
     data: { items: [] as any[], nextCursor: null as number | null },
     refetch: () => Promise.resolve(undefined),
   },
+  ideaBank: {
+    isLoading: false,
+    isError: false,
+    error: undefined as { message: string } | undefined,
+    data: { items: [] as any[], nextCursor: null as number | null },
+    refetch: () => Promise.resolve(undefined),
+  },
   creatorKit: {
     isLoading: false,
     isError: false,
@@ -69,6 +76,7 @@ vi.mock("@/lib/trpc", () => {
       week: { invalidate: noop, setData: noop, refetch: noop },
       library: { invalidate: noop },
       kit: { invalidate: noop },
+      ideaBank: { list: { invalidate: noop } },
     },
     workspaces: { summaries: { invalidate: noop } },
     virasquare: {
@@ -98,6 +106,17 @@ vi.mock("@/lib/trpc", () => {
         },
         alternatives: { useMutation: mutation },
         createKit: { useMutation: mutation },
+        ideaBank: {
+          list: {
+            useQuery: (...args: unknown[]) => {
+              record("creator.ideaBank.list", args);
+              return mocks.ideaBank;
+            },
+          },
+          save: { useMutation: mutation },
+          update: { useMutation: mutation },
+          setStatus: { useMutation: mutation },
+        },
         library: {
           useQuery: (...args: unknown[]) => {
             record("creator.library", args);
@@ -276,6 +295,10 @@ beforeEach(() => {
   mocks.creatorLibrary.isError = false;
   mocks.creatorLibrary.error = undefined;
   mocks.creatorLibrary.data = { items: [], nextCursor: null };
+  mocks.ideaBank.isLoading = false;
+  mocks.ideaBank.isError = false;
+  mocks.ideaBank.error = undefined;
+  mocks.ideaBank.data = { items: [], nextCursor: null };
   mocks.creatorKit.isLoading = false;
   mocks.creatorKit.isError = false;
   mocks.creatorKit.error = undefined;
@@ -330,6 +353,74 @@ describe("Creator and workspace UI regressions", () => {
     const weekCalls = mocks.calls.filter(call => call.key === "creator.week");
     expect(weekCalls.length).toBeGreaterThanOrEqual(2);
     expect(weekCalls[0]?.args[1]).toEqual({ enabled: true });
+  });
+
+  it("opens Idea Bank through the authenticated Home gate without falling into Business", async () => {
+    setCreatorState("completed");
+    mocks.creatorProfile.data.preferredFormats = [
+      "short_video_kit",
+      "carousel_kit",
+    ];
+    mocks.location = "/creator/ideas";
+
+    const markup = await renderHomeAfterLazyChildren(React.createElement(Home));
+
+    expect(markup).toMatch(/Idea Bank/i);
+    expect(markup).not.toContain("BUSINESS_WORKSPACE_SHELL");
+    expect(mocks.calls.some(call => call.key === "creator.ideaBank.list")).toBe(
+      true
+    );
+    expect(mocks.calls.some(call => call.key === "creator.library")).toBe(
+      false
+    );
+    expect(
+      buttonLabels(markup).some(label =>
+        /publish|schedule|delete permanently/i.test(label)
+      )
+    ).toBe(false);
+  });
+
+  it("renders an owned saved Bank idea with kit opening and reversible management controls", () => {
+    setCreatorState("completed");
+    mocks.creatorProfile.data.preferredFormats = ["short_video_kit"];
+    mocks.location = "/creator/ideas";
+    mocks.ideaBank.data = {
+      items: [
+        {
+          id: 72,
+          workspaceId: 12,
+          source: "manual",
+          sourceKey: "manual:request-72",
+          title: "A saved ceramics idea",
+          objective: "Explain a gentle routine",
+          brief: "Show one useful step without changing the planned week.",
+          format: "short_video_kit",
+          status: "active",
+          revision: 0,
+          contentRevision: 0,
+          kitId: 44,
+          createdAt: "2026-12-24T10:00:00.000Z",
+          updatedAt: "2026-12-24T10:00:00.000Z",
+        },
+      ],
+      nextCursor: null,
+    };
+
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+
+    expect(markup).toContain("A saved ceramics idea");
+    expect(markup).toContain("Explain a gentle routine");
+    expect(markup).toContain(
+      "Show one useful step without changing the planned week."
+    );
+    expect(buttonLabels(markup).some(label => /Open kit/i.test(label))).toBe(
+      true
+    );
+    expect(buttonLabels(markup).some(label => /Edit/i.test(label))).toBe(true);
+    expect(buttonLabels(markup).some(label => /^Archive$/i.test(label))).toBe(
+      true
+    );
+    expect(markup).not.toContain("Create / open kit");
   });
 
   it("shows an empty Creator Library without starting generation", () => {

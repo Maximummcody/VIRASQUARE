@@ -26,6 +26,7 @@ import {
   contentActivityEvents,
   contentItems,
   creatorCalendarIdeas,
+  creatorIdeaBank,
   creatorPlanWeeks,
   creatorProfiles,
   creatorKits,
@@ -434,14 +435,14 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       entries: MigrationEntry[];
     };
     const throughLegacySchema = journal.entries.filter(entry => entry.idx < 18);
-    const fullChain = journal.entries.filter(entry => entry.idx <= 21);
+    const fullChain = journal.entries.filter(entry => entry.idx <= 22);
     if (
       throughLegacySchema.length !== 18 ||
-      fullChain.length !== 22 ||
-      fullChain.at(-1)?.tag !== "0021_creator_carousel_slides"
+      fullChain.length !== 23 ||
+      fullChain.at(-1)?.tag !== "0022_creator_idea_bank"
     ) {
       throw new Error(
-        "Expected the complete migration chain from 0000 through 0021."
+        "Expected the complete migration chain from 0000 through 0022."
       );
     }
 
@@ -2126,6 +2127,762 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     expect(businessContext.profile.businessName).toBe(
       "Legacy creator test studio 1"
     );
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+  });
+
+  it("saves only an explicitly submitted manual idea and leaves AI, Calendar, kits, and Library untouched", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const beforeCalendar = await database!.select().from(creatorCalendarIdeas);
+    const beforeKits = await database!.select().from(creatorKits);
+    const beforeVersions = await database!.select().from(creatorKitVersions);
+    provider.requestOpenAiStructuredText.mockReset();
+
+    const saved = await caller(owner).creator.ideaBank.save({
+      source: "manual",
+      requestKey: randomUUID(),
+      idea: {
+        title: "A careful everyday mug routine",
+        objective: "Teach a useful care habit",
+        format: "short_video_kit",
+        brief:
+          "Show one calm step that makes a handmade mug easier to care for.",
+      },
+    });
+
+    expect(saved).toMatchObject({
+      source: "manual",
+      sourceKey: expect.stringMatching(/^manual:/),
+      title: "A careful everyday mug routine",
+      objective: "Teach a useful care habit",
+      format: "short_video_kit",
+      status: "active",
+      revision: 0,
+      contentRevision: 0,
+    });
+    expect(
+      await database!
+        .select()
+        .from(creatorIdeaBank)
+        .where(eq(creatorIdeaBank.id, saved.id))
+    ).toHaveLength(1);
+    expect(
+      await caller(owner).creator.ideaBank.list({ status: "active" })
+    ).toMatchObject({
+      items: [expect.objectContaining({ id: saved.id, kitId: null })],
+      nextCursor: null,
+    });
+    expect(await database!.select().from(creatorCalendarIdeas)).toEqual(
+      beforeCalendar
+    );
+    expect(await database!.select().from(creatorKits)).toEqual(beforeKits);
+    expect(await database!.select().from(creatorKitVersions)).toEqual(
+      beforeVersions
+    );
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+  });
+
+  it("replays manual request keys, deduplicates concurrent alternatives, and never restores an archived duplicate", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const requestKey = randomUUID();
+    const manualIdea = {
+      title: "Manual idempotency check",
+      objective: "Share a practical habit",
+      format: "short_video_kit" as const,
+      brief: "A repeatable mug-care tip for busy mornings.",
+    };
+    provider.requestOpenAiStructuredText.mockReset();
+
+    const manual = await caller(owner).creator.ideaBank.save({
+      source: "manual",
+      requestKey,
+      idea: manualIdea,
+    });
+    expect(
+      await caller(owner).creator.ideaBank.save({
+        source: "manual",
+        requestKey,
+        idea: manualIdea,
+      })
+    ).toMatchObject({ ...manual, alreadySaved: true });
+    await expect(
+      caller(owner).creator.ideaBank.save({
+        source: "manual",
+        requestKey,
+        idea: { ...manualIdea, title: "Changed payload under old key" },
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    const alternativeIdea = {
+      title: "Alternative duplicate check",
+      objective: "Explain a useful habit",
+      format: "short_video_kit" as const,
+      brief: "Demonstrate one easy way to dry a handmade mug.",
+    };
+    const saveAlternative = () =>
+      caller(owner).creator.ideaBank.save({
+        source: "alternative",
+        requestKey: randomUUID(),
+        idea: alternativeIdea,
+      });
+    const [alternativeA, alternativeB] = await Promise.all([
+      saveAlternative(),
+      saveAlternative(),
+    ]);
+    expect(alternativeA.id).toBe(alternativeB.id);
+    expect(
+      [alternativeA.alreadySaved, alternativeB.alreadySaved].sort()
+    ).toEqual([false, true]);
+    expect(alternativeA.source).toBe("alternative");
+    const archived = await caller(owner).creator.ideaBank.setStatus({
+      ideaId: alternativeA.id,
+      expectedRevision: alternativeA.revision,
+      status: "archived",
+    });
+    expect(archived.status).toBe("archived");
+    expect(
+      await caller(owner).creator.ideaBank.save({
+        source: "alternative",
+        requestKey: randomUUID(),
+        idea: alternativeIdea,
+      })
+    ).toMatchObject({ ...archived, alreadySaved: true });
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+  });
+
+  it("composes owner, status, format, literal Unicode search, and cursor pagination filters", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const otherOwner = user(creatorOnlyOpenIds[2]!);
+    const token = `g5-${randomUUID().slice(0, 8)}`;
+    const ideas = [
+      {
+        title: `${token}% café`,
+        objective: "Find the underscore _ literally",
+        format: "short_video_kit" as const,
+        brief: `A path with backslash \\ and ${token}.`,
+      },
+      {
+        title: `${token} second idea`,
+        objective: "A carousel objective",
+        format: "carousel_kit" as const,
+        brief: "An ordered visual explanation.",
+      },
+      {
+        title: `${token} third idea`,
+        objective: "Keep this one active",
+        format: "short_video_kit" as const,
+        brief: "A distinct short-video angle.",
+      },
+    ];
+    const saved = await Promise.all(
+      ideas.map(idea =>
+        caller(owner).creator.ideaBank.save({
+          source: "manual",
+          requestKey: randomUUID(),
+          idea,
+        })
+      )
+    );
+    await caller(otherOwner).creator.ideaBank.save({
+      source: "manual",
+      requestKey: randomUUID(),
+      idea: { ...ideas[0]!, title: `${token}% foreign owner` },
+    });
+
+    for (const [query, expectedId] of [
+      [`${token}%`, saved[0]!.id],
+      [`${token}% café`, saved[0]!.id],
+      ["underscore _ literally", saved[0]!.id],
+      [`backslash \\ and ${token}`, saved[0]!.id],
+    ] as const) {
+      const result = await caller(owner).creator.ideaBank.list({
+        status: "active",
+        search: query,
+      });
+      expect(result.items.map(item => item.id)).toContain(expectedId);
+      expect(result.items.some(item => item.id === saved[1]!.id)).toBe(false);
+      expect(
+        result.items.some(item => item.title.includes("foreign owner"))
+      ).toBe(false);
+    }
+    expect(
+      (
+        await caller(owner).creator.ideaBank.list({
+          status: "active",
+          search: token,
+          format: "carousel_kit",
+        })
+      ).items.map(item => item.id)
+    ).toEqual([saved[1]!.id]);
+
+    const page = await caller(owner).creator.ideaBank.list({
+      status: "active",
+      search: token,
+      limit: 2,
+    });
+    expect(page.items.map(item => item.id)).toEqual(
+      saved
+        .map(item => item.id)
+        .sort((a, b) => b - a)
+        .slice(0, 2)
+    );
+    expect(page.items.every(item => item.kitId === null)).toBe(true);
+    expect(page.nextCursor).toBe(page.items[1]!.id);
+    const nextPage = await caller(owner).creator.ideaBank.list({
+      status: "active",
+      search: token,
+      limit: 2,
+      cursor: page.nextCursor!,
+    });
+    expect(nextPage.items.map(item => item.id)).toEqual(
+      saved
+        .map(item => item.id)
+        .sort((a, b) => b - a)
+        .slice(2)
+    );
+    expect(nextPage.nextCursor).toBeNull();
+
+    const archived = await caller(owner).creator.ideaBank.setStatus({
+      ideaId: saved[2]!.id,
+      expectedRevision: saved[2]!.revision,
+      status: "archived",
+    });
+    expect(
+      (
+        await caller(owner).creator.ideaBank.list({
+          status: "archived",
+          search: token,
+        })
+      ).items.map(item => item.id)
+    ).toEqual([archived.id]);
+    expect(
+      (
+        await caller(owner).creator.ideaBank.list({
+          status: "active",
+          search: token,
+        })
+      ).items.some(item => item.id === archived.id)
+    ).toBe(false);
+  });
+
+  it("authenticates Bank procedures, rejects forged owners, and preserves old ideas when preferences change", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const admin = user(legacyOpenIds[1]!);
+    await ensureCreatorWorkspace(admin);
+    const workspace = (await caller(owner).workspaces.list()).find(
+      row => row.kind === "creator"
+    )!;
+    const [profile] = await database!
+      .select()
+      .from(creatorProfiles)
+      .where(eq(creatorProfiles.workspaceId, workspace.id));
+    const carousel = await caller(owner).creator.ideaBank.save({
+      source: "manual",
+      requestKey: randomUUID(),
+      idea: {
+        title: "Previously supported carousel",
+        objective: "Teach through a sequence",
+        format: "carousel_kit",
+        brief: "Keep this saved idea readable after preferences change.",
+      },
+    });
+    const beforeCalendar = await database!.select().from(creatorCalendarIdeas);
+    const beforeKits = await database!.select().from(creatorKits);
+    const beforeVersions = await database!.select().from(creatorKitVersions);
+    provider.requestOpenAiStructuredText.mockReset();
+
+    await expect(
+      caller(null).creator.ideaBank.list({ status: "active" })
+    ).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+    await expect(
+      caller(owner).creator.ideaBank.save({
+        source: "manual",
+        requestKey: randomUUID(),
+        idea: { ...alternative("Forged owner"), format: "flyer" },
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      caller(owner).creator.ideaBank.save({
+        source: "manual",
+        requestKey: randomUUID(),
+        idea: alternative("Unsupported new format"),
+        userId: admin.id,
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      caller(admin).creator.ideaBank.setStatus({
+        ideaId: carousel.id,
+        expectedRevision: carousel.revision,
+        status: "archived",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    await database!
+      .update(creatorProfiles)
+      .set({ preferredFormats: JSON.stringify(["short_video_kit"]) })
+      .where(eq(creatorProfiles.workspaceId, workspace.id));
+    try {
+      expect(
+        (await caller(owner).creator.ideaBank.list({ status: "active" })).items
+      ).toContainEqual(expect.objectContaining({ id: carousel.id }));
+      await expect(
+        caller(owner).creator.ideaBank.save({
+          source: "manual",
+          requestKey: randomUUID(),
+          idea: {
+            title: "New unsupported carousel",
+            objective: "Teach visually",
+            format: "carousel_kit",
+            brief: "Must not be added after preferences change.",
+          },
+        })
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      await expect(
+        caller(owner).creator.ideaBank.update({
+          ideaId: carousel.id,
+          expectedRevision: carousel.revision,
+          idea: {
+            title: carousel.title,
+            objective: carousel.objective,
+            format: carousel.format,
+            brief: carousel.brief,
+          },
+        })
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      const archived = await caller(owner).creator.ideaBank.setStatus({
+        ideaId: carousel.id,
+        expectedRevision: carousel.revision,
+        status: "archived",
+      });
+      expect(archived.status).toBe("archived");
+      expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+      expect(await database!.select().from(creatorCalendarIdeas)).toEqual(
+        beforeCalendar
+      );
+      expect(await database!.select().from(creatorKits)).toEqual(beforeKits);
+      expect(await database!.select().from(creatorKitVersions)).toEqual(
+        beforeVersions
+      );
+      expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+    } finally {
+      await database!
+        .update(creatorProfiles)
+        .set({ preferredFormats: profile!.preferredFormats })
+        .where(eq(creatorProfiles.workspaceId, workspace.id));
+    }
+  });
+
+  it("revision-fences edits and status changes while contentRevision changes only with saved content", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const beforeCalendar = await database!.select().from(creatorCalendarIdeas);
+    const beforeKits = await database!.select().from(creatorKits);
+    const beforeVersions = await database!.select().from(creatorKitVersions);
+    const saved = await caller(owner).creator.ideaBank.save({
+      source: "manual",
+      requestKey: randomUUID(),
+      idea: {
+        title: "Versioned saved idea",
+        objective: "Teach a clear step",
+        format: "short_video_kit",
+        brief: "Show a concise action that fits a normal routine.",
+      },
+    });
+    const updated = await caller(owner).creator.ideaBank.update({
+      ideaId: saved.id,
+      expectedRevision: saved.revision,
+      idea: {
+        title: "Versioned saved idea, improved",
+        objective: saved.objective,
+        format: saved.format,
+        brief: saved.brief,
+      },
+    });
+    expect(updated).toMatchObject({
+      id: saved.id,
+      revision: saved.revision + 1,
+      contentRevision: saved.contentRevision + 1,
+    });
+    await expect(
+      caller(owner).creator.ideaBank.update({
+        ideaId: saved.id,
+        expectedRevision: saved.revision,
+        idea: {
+          title: saved.title,
+          objective: saved.objective,
+          format: saved.format,
+          brief: saved.brief,
+        },
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      caller(owner).creator.ideaBank.setStatus({
+        ideaId: saved.id,
+        expectedRevision: saved.revision,
+        status: "archived",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    const archived = await caller(owner).creator.ideaBank.setStatus({
+      ideaId: updated.id,
+      expectedRevision: updated.revision,
+      status: "archived",
+    });
+    expect(archived.contentRevision).toBe(updated.contentRevision);
+    const restored = await caller(owner).creator.ideaBank.setStatus({
+      ideaId: archived.id,
+      expectedRevision: archived.revision,
+      status: "active",
+    });
+    expect(restored.contentRevision).toBe(updated.contentRevision);
+    expect(restored.revision).toBe(archived.revision + 1);
+    expect(await database!.select().from(creatorCalendarIdeas)).toEqual(
+      beforeCalendar
+    );
+    expect(await database!.select().from(creatorKits)).toEqual(beforeKits);
+    expect(await database!.select().from(creatorKitVersions)).toEqual(
+      beforeVersions
+    );
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+  });
+
+  it("blocks stale, archived, foreign, and unauthenticated Bank kit requests before provider spend", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const foreign = user(creatorOnlyOpenIds[2]!);
+    const saved = await caller(owner).creator.ideaBank.save({
+      source: "manual",
+      requestKey: randomUUID(),
+      idea: {
+        title: "Guarded generation source",
+        objective: "Explain a care habit",
+        format: "short_video_kit",
+        brief: "A short saved source that must be checked before generation.",
+      },
+    });
+    const foreignRow = await caller(foreign).creator.ideaBank.save({
+      source: "manual",
+      requestKey: randomUUID(),
+      idea: { ...alternative("Foreign saved source") },
+    });
+    provider.requestOpenAiStructuredText.mockReset();
+
+    await expect(
+      caller(null).creator.createKit({
+        source: "idea_bank",
+        ideaId: saved.id,
+        expectedRevision: saved.revision,
+      })
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(
+      caller(owner).creator.createKit({
+        source: "idea_bank",
+        ideaId: foreignRow.id,
+        expectedRevision: foreignRow.revision,
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      caller(owner).creator.createKit({
+        source: "idea_bank",
+        ideaId: saved.id,
+        expectedRevision: saved.revision + 1,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const archived = await caller(owner).creator.ideaBank.setStatus({
+      ideaId: saved.id,
+      expectedRevision: saved.revision,
+      status: "archived",
+    });
+    await expect(
+      caller(owner).creator.createKit({
+        source: "idea_bank",
+        ideaId: archived.id,
+        expectedRevision: archived.revision,
+      })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(
+      caller(owner).creator.createKit({
+        source: "idea_bank",
+        ideaId: saved.id,
+        expectedRevision: archived.revision,
+        userId: foreign.id,
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+  });
+
+  it("creates exact immutable kits per content revision and reuses them after archive/restore", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const saved = await caller(owner).creator.ideaBank.save({
+      source: "manual",
+      requestKey: randomUUID(),
+      idea: {
+        title: "Original saved snapshot",
+        objective: "Teach the first habit",
+        format: "short_video_kit",
+        brief: "Use the exact original brief for this requested kit.",
+      },
+    });
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(kitOutput("bank original"))
+      .mockResolvedValueOnce(kitOutput("bank revised"));
+    const originalKit = await caller(owner).creator.createKit({
+      source: "idea_bank",
+      ideaId: saved.id,
+      expectedRevision: saved.revision,
+    });
+    expect(originalKit).toMatchObject({
+      source: "idea_bank",
+      ideaBankId: saved.id,
+      ideaBankRevision: saved.contentRevision,
+      title: saved.title,
+      objective: saved.objective,
+      format: saved.format,
+      brief: saved.brief,
+      latestVersion: { status: "ready", versionNumber: 1 },
+    });
+    const originalKitRow = (
+      await database!
+        .select()
+        .from(creatorKits)
+        .where(eq(creatorKits.id, originalKit.id))
+    )[0]!;
+    const originalVersions = await database!
+      .select()
+      .from(creatorKitVersions)
+      .where(eq(creatorKitVersions.kitId, originalKit.id));
+    const originalSlides = await database!
+      .select()
+      .from(creatorKitSlides)
+      .where(eq(creatorKitSlides.workspaceId, originalKit.workspaceId))
+      .orderBy(asc(creatorKitSlides.id));
+    const originalProviderRequest = provider.requestOpenAiStructuredText.mock
+      .calls[0]![0] as { messages: Array<{ content: string }> };
+    const promptPayload = originalProviderRequest.messages[1]!.content;
+    const payloadStart = promptPayload.indexOf("\n") + 1;
+    const payloadEnd = promptPayload.indexOf("\n\nPrepare");
+    const parsedPayload = JSON.parse(
+      promptPayload.slice(payloadStart, payloadEnd)
+    ) as { selectedIdea: unknown };
+    expect(parsedPayload.selectedIdea).toEqual({
+      title: saved.title,
+      objective: saved.objective,
+      format: saved.format,
+      brief: saved.brief,
+    });
+
+    const archived = await caller(owner).creator.ideaBank.setStatus({
+      ideaId: saved.id,
+      expectedRevision: saved.revision,
+      status: "archived",
+    });
+    await expect(
+      caller(owner).creator.createKit({
+        source: "idea_bank",
+        ideaId: saved.id,
+        expectedRevision: archived.revision,
+      })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    const restored = await caller(owner).creator.ideaBank.setStatus({
+      ideaId: saved.id,
+      expectedRevision: archived.revision,
+      status: "active",
+    });
+    expect(
+      await caller(owner).creator.createKit({
+        source: "idea_bank",
+        ideaId: saved.id,
+        expectedRevision: restored.revision,
+      })
+    ).toEqual(originalKit);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+
+    const revised = await caller(owner).creator.ideaBank.update({
+      ideaId: saved.id,
+      expectedRevision: restored.revision,
+      idea: {
+        title: "Revised saved snapshot",
+        objective: "Teach a better habit",
+        format: saved.format,
+        brief: "The revised saved idea now has a different exact snapshot.",
+      },
+    });
+    const secondKit = await caller(owner).creator.createKit({
+      source: "idea_bank",
+      ideaId: saved.id,
+      expectedRevision: revised.revision,
+    });
+    expect(secondKit.id).not.toBe(originalKit.id);
+    expect(secondKit).toMatchObject({
+      source: "idea_bank",
+      ideaBankId: saved.id,
+      ideaBankRevision: saved.contentRevision + 1,
+      title: revised.title,
+      objective: revised.objective,
+      brief: revised.brief,
+    });
+    expect(
+      (
+        await caller(owner).creator.ideaBank.list({
+          status: "active",
+          search: "Revised saved snapshot",
+        })
+      ).items[0]
+    ).toMatchObject({ id: saved.id, kitId: secondKit.id });
+
+    const archivedAgain = await caller(owner).creator.ideaBank.setStatus({
+      ideaId: saved.id,
+      expectedRevision: revised.revision,
+      status: "archived",
+    });
+    const restoredAgain = await caller(owner).creator.ideaBank.setStatus({
+      ideaId: saved.id,
+      expectedRevision: archivedAgain.revision,
+      status: "active",
+    });
+    expect(
+      await caller(owner).creator.createKit({
+        source: "idea_bank",
+        ideaId: saved.id,
+        expectedRevision: restoredAgain.revision,
+      })
+    ).toEqual(secondKit);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorKits)
+          .where(eq(creatorKits.id, originalKit.id))
+      )[0]
+    ).toEqual(originalKitRow);
+    expect(
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.kitId, originalKit.id))
+    ).toEqual(originalVersions);
+    expect(
+      await database!
+        .select()
+        .from(creatorKitSlides)
+        .where(eq(creatorKitSlides.workspaceId, originalKit.workspaceId))
+        .orderBy(asc(creatorKitSlides.id))
+    ).toEqual(originalSlides);
+    expect(
+      (await caller(owner).creator.kit({ kitId: originalKit.id })).title
+    ).toBe(saved.title);
+  });
+
+  it("serializes concurrent saved-idea kit creation to one kit and one provider call", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const saved = await caller(owner).creator.ideaBank.save({
+      source: "alternative",
+      requestKey: randomUUID(),
+      idea: alternative("Concurrent saved kit"),
+    });
+    let release!: (value: string) => void;
+    provider.requestOpenAiStructuredText.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          release = resolve;
+        })
+    );
+    const input = {
+      source: "idea_bank" as const,
+      ideaId: saved.id,
+      expectedRevision: saved.revision,
+    };
+    const first = caller(owner).creator.createKit(input);
+    await vi.waitFor(() =>
+      expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1)
+    );
+    const concurrent = await caller(owner).creator.createKit(input);
+    expect(concurrent).toMatchObject({
+      id: expect.any(Number),
+      source: "idea_bank",
+      latestVersion: { status: "generating", versionNumber: 1 },
+    });
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    release(kitOutput("concurrent saved"));
+    const finished = await first;
+    expect(finished.id).toBe(concurrent.id);
+    expect(finished.latestVersion).toMatchObject({ status: "ready" });
+    expect(
+      await database!
+        .select()
+        .from(creatorKits)
+        .where(eq(creatorKits.ideaBankId, saved.id))
+    ).toHaveLength(1);
+    expect(
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.kitId, finished.id))
+    ).toHaveLength(1);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+  });
+
+  it("generates saved carousel kits and rejects a kit/bank composite workspace mismatch in MySQL", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const foreign = user(creatorOnlyOpenIds[2]!);
+    const saved = await caller(owner).creator.ideaBank.save({
+      source: "manual",
+      requestKey: randomUUID(),
+      idea: {
+        title: "Saved carousel source",
+        objective: "Teach a visual sequence",
+        format: "carousel_kit",
+        brief: "Use a short ordered set of steps for this saved idea.",
+      },
+    });
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(carouselOutput("saved bank"));
+    const kit = await caller(owner).creator.createKit({
+      source: "idea_bank",
+      ideaId: saved.id,
+      expectedRevision: saved.revision,
+    });
+    expect(kit).toMatchObject({
+      source: "idea_bank",
+      ideaBankId: saved.id,
+      format: "carousel_kit",
+      title: saved.title,
+      latestVersion: { status: "ready", versionNumber: 1 },
+    });
+    expect(kit.versions[0]!.slides).toHaveLength(5);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+
+    const foreignIdea = await caller(foreign).creator.ideaBank.save({
+      source: "manual",
+      requestKey: randomUUID(),
+      idea: {
+        title: "Foreign composite reference",
+        objective: "Keep the row in its workspace",
+        format: "short_video_kit",
+        brief: "This Bank row must not be paired with another workspace.",
+      },
+    });
+    const ownerWorkspace = (await caller(owner).workspaces.list()).find(
+      row => row.kind === "creator"
+    )!;
+    await expect(
+      database!.insert(creatorKits).values({
+        workspaceId: ownerWorkspace.id,
+        userId: owner.id,
+        source: "idea_bank",
+        sourceKey: `idea_bank:${foreignIdea.id}:${foreignIdea.contentRevision}`,
+        calendarIdeaId: null,
+        ideaBankId: foreignIdea.id,
+        ideaBankRevision: foreignIdea.contentRevision,
+        title: foreignIdea.title,
+        objective: foreignIdea.objective,
+        format: foreignIdea.format,
+        brief: foreignIdea.brief,
+      })
+    ).rejects.toThrow();
     expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
   });
 });

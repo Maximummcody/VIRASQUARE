@@ -12,6 +12,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleUserRound,
+  Lightbulb,
   Loader2,
   RefreshCw,
   Sparkles,
@@ -23,6 +24,7 @@ import { toast } from "sonner";
 import { ViraSquareLogo } from "@/components/ViraSquareLogo";
 import { HeaderWorkspaceSwitcher } from "@/components/WorkspaceSelector";
 import { CreatorKits } from "@/components/CreatorKits";
+import { CreatorIdeaBank } from "@/components/CreatorIdeaBank";
 import type {
   creatorFormatValues,
   creatorShowUpModeValues,
@@ -288,6 +290,9 @@ function MakeSomethingDifferent({
   const [alternativesFormat, setAlternativesFormat] =
     useState<CreatorKitFormat | null>(null);
   const alternativesRequestId = useRef(0);
+  const alternativesRef = useRef<CreatorAlternative[] | null>(null);
+  const saveRequestKeys = useRef(new Map<string, string>());
+  const [saveFeedback, setSaveFeedback] = useState<Record<string, string>>({});
   const activeFormatRef = useRef(activeFormat);
   activeFormatRef.current = activeFormat;
   const alternativesRequest = trpc.creator.alternatives.useMutation({
@@ -297,10 +302,12 @@ function MakeSomethingDifferent({
   const createKit = trpc.creator.createKit.useMutation({
     onError: error => toast.error(`Kit could not be created: ${error.message}`),
   });
+  const saveIdea = trpc.creator.ideaBank.save.useMutation();
   useEffect(() => {
     if (selectedFormat !== activeFormat) {
       setSelectedFormat(defaultFormat);
       setAlternatives(null);
+      alternativesRef.current = null;
       setAlternativesFormat(null);
     }
   }, [activeFormat, defaultFormat, selectedFormat]);
@@ -315,6 +322,7 @@ function MakeSomethingDifferent({
     const requestId = ++alternativesRequestId.current;
     const requestedFormat = activeFormat;
     setAlternatives(null);
+    alternativesRef.current = null;
     setAlternativesFormat(null);
     try {
       const result = await alternativesRequest.mutateAsync({
@@ -327,14 +335,77 @@ function MakeSomethingDifferent({
       ) {
         return;
       }
-      setAlternatives(
-        result
-          .filter((idea: CreatorAlternative) => idea.format === requestedFormat)
-          .slice(0, 3)
-      );
+      const choices = result
+        .filter((idea: CreatorAlternative) => idea.format === requestedFormat)
+        .slice(0, 3);
+      alternativesRef.current = choices;
+      setAlternatives(choices);
       setAlternativesFormat(requestedFormat);
     } catch {
       /* Mutation error is shown via toast; retry remains available. */
+    }
+  };
+  const saveAlternative = async (idea: CreatorAlternative) => {
+    if (
+      alternativesRequest.isPending ||
+      createKit.isPending ||
+      saveIdea.isPending ||
+      idea.format !== activeFormatRef.current
+    )
+      return;
+    const payload = JSON.stringify({
+      title: idea.title,
+      objective: idea.objective,
+      format: idea.format,
+      brief: idea.brief,
+    });
+    const requestId = alternativesRequestId.current;
+    const requestedFormat = activeFormatRef.current;
+    try {
+      if (!saveRequestKeys.current.has(payload)) {
+        saveRequestKeys.current.set(payload, crypto.randomUUID());
+      }
+      const result = await saveIdea.mutateAsync({
+        source: "alternative",
+        idea,
+        requestKey: saveRequestKeys.current.get(payload)!,
+      });
+      if (
+        requestId !== alternativesRequestId.current ||
+        activeFormatRef.current !== requestedFormat ||
+        !alternativesRef.current?.some(
+          current => JSON.stringify(current) === payload
+        )
+      ) {
+        return;
+      }
+      const feedback =
+        result.status === "archived"
+          ? "Archived — not restored"
+          : result.alreadySaved
+            ? "Already saved"
+            : "Saved";
+      setSaveFeedback(current => ({ ...current, [payload]: feedback }));
+      if (feedback === "Archived — not restored") {
+        toast.info(
+          "Already saved and archived. Restore it from the Idea Bank when you’re ready."
+        );
+      } else if (feedback === "Already saved") {
+        toast.success("Already saved in your Idea Bank.");
+      } else {
+        toast.success(
+          "Idea saved in your Idea Bank. It stays off your Calendar and no kit was created."
+        );
+      }
+    } catch (error) {
+      if (
+        requestId === alternativesRequestId.current &&
+        activeFormatRef.current === requestedFormat
+      ) {
+        toast.error(
+          `Idea could not be saved: ${error instanceof Error ? error.message : "Please try again."}`
+        );
+      }
     }
   };
   const selectIdea = async (idea: CreatorAlternative) => {
@@ -386,6 +457,7 @@ function MakeSomethingDifferent({
               onClick={() => {
                 if (activeFormat !== format) {
                   alternativesRequestId.current += 1;
+                  alternativesRef.current = null;
                   setSelectedFormat(format);
                   setAlternatives(null);
                   setAlternativesFormat(null);
@@ -412,7 +484,13 @@ function MakeSomethingDifferent({
         Direction (optional)
         <Input
           value={direction}
-          onChange={event => setDirection(event.target.value)}
+          onChange={event => {
+            alternativesRequestId.current += 1;
+            alternativesRef.current = null;
+            setAlternatives(null);
+            setAlternativesFormat(null);
+            setDirection(event.target.value);
+          }}
           maxLength={1000}
           placeholder="e.g. A practical tip for beginners"
         />
@@ -423,7 +501,8 @@ function MakeSomethingDifferent({
         disabled={
           !supportedFormats.includes(activeFormat) ||
           alternativesRequest.isPending ||
-          createKit.isPending
+          createKit.isPending ||
+          saveIdea.isPending
         }
         onClick={() => void generateChoices()}
       >
@@ -458,7 +537,11 @@ function MakeSomethingDifferent({
                 type="button"
                 size="sm"
                 className="mt-3 bg-[#173B79]"
-                disabled={createKit.isPending || alternativesRequest.isPending}
+                disabled={
+                  createKit.isPending ||
+                  alternativesRequest.isPending ||
+                  saveIdea.isPending
+                }
                 onClick={() => void selectIdea(idea)}
               >
                 {createKit.isPending ? (
@@ -467,6 +550,32 @@ function MakeSomethingDifferent({
                   <Sparkles className="h-4 w-4" />
                 )}
                 Choose &amp; create kit
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="ml-2 mt-3"
+                disabled={
+                  createKit.isPending ||
+                  alternativesRequest.isPending ||
+                  saveIdea.isPending
+                }
+                onClick={() => void saveAlternative(idea)}
+              >
+                {saveIdea.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Lightbulb className="h-4 w-4" />
+                )}
+                {saveFeedback[
+                  JSON.stringify({
+                    title: idea.title,
+                    objective: idea.objective,
+                    format: idea.format,
+                    brief: idea.brief,
+                  })
+                ] ?? "Save idea"}
               </Button>
             </article>
           ))}
@@ -1417,6 +1526,7 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
     idea => idea.creationDate === today
   );
   const isLibrary = location === "/creator/library";
+  const isIdeaBank = location === "/creator/ideas";
   const detailMatch = location.match(/^\/creator\/kit\/(\d+)\/?$/);
   const detailKitId = detailMatch ? Number(detailMatch[1]) : undefined;
   const isCalendar = calendar || location === "/creator/calendar";
@@ -1430,17 +1540,20 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
               Creator
             </span>
           </a>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
             <nav
               aria-label="Creator navigation"
-              className="flex flex-wrap items-center gap-1"
+              className="flex min-w-0 flex-wrap items-center justify-end gap-1"
             >
               <button
                 type="button"
                 onClick={() => setLocation("/creator")}
                 className={cn(
                   "flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold",
-                  !isCalendar && !isLibrary && detailKitId === undefined
+                  !isCalendar &&
+                    !isLibrary &&
+                    !isIdeaBank &&
+                    detailKitId === undefined
                     ? "bg-[#173B79] text-white"
                     : "text-[#52627A] hover:bg-[#F1F5FA]"
                 )}
@@ -1474,11 +1587,28 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
                 <Sparkles className="h-4 w-4" />
                 Library
               </button>
+              <button
+                type="button"
+                onClick={() => setLocation("/creator/ideas")}
+                className={cn(
+                  "flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold",
+                  isIdeaBank
+                    ? "bg-[#173B79] text-white"
+                    : "text-[#52627A] hover:bg-[#F1F5FA]"
+                )}
+              >
+                <Lightbulb className="h-4 w-4" />
+                Idea Bank
+              </button>
             </nav>
             <HeaderWorkspaceSwitcher />
           </div>
         </header>
-        {isLibrary || detailKitId !== undefined ? (
+        {isIdeaBank ? (
+          <CreatorIdeaBank
+            preferredFormats={profile.data.preferredFormats ?? []}
+          />
+        ) : isLibrary || detailKitId !== undefined ? (
           <CreatorKits kitId={detailKitId} />
         ) : !isCalendar ? (
           <>

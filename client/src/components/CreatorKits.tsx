@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleAlert,
+  Lightbulb,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -34,7 +35,7 @@ type KitSummary = {
   id: number;
   workspaceId: number;
   userId: number;
-  source: "calendar" | "alternative";
+  source: "calendar" | "alternative" | "idea_bank";
   sourceKey: string;
   calendarIdeaId: number | null;
   title: string;
@@ -154,13 +155,22 @@ function CreatorLibrary() {
             create. Carousel slides can be downloaded; nothing is published.
           </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => void library.refetch()}
-        >
-          <RefreshCw className="h-4 w-4" /> Refresh
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setLocation("/creator/ideas")}
+          >
+            <Lightbulb className="h-4 w-4" /> Idea Bank
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void library.refetch()}
+          >
+            <RefreshCw className="h-4 w-4" /> Refresh
+          </Button>
+        </div>
       </div>
       {library.isLoading ? (
         <div
@@ -215,7 +225,9 @@ function CreatorLibrary() {
                     {formatLabel(item.format)} ·{" "}
                     {item.source === "calendar"
                       ? "Calendar idea"
-                      : "Chosen alternative"}
+                      : item.source === "idea_bank"
+                        ? "Saved idea"
+                        : "Chosen alternative"}
                   </p>
                   <div className="flex flex-wrap justify-end gap-1.5">
                     {item.latestReadyVersion && (
@@ -471,7 +483,9 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
             CREATOR KIT · {formatLabel(data.format)} ·{" "}
             {data.source === "calendar"
               ? "CALENDAR IDEA"
-              : "CHOSEN ALTERNATIVE"}
+              : data.source === "idea_bank"
+                ? "SAVED IDEA"
+                : "CHOSEN ALTERNATIVE"}
           </p>
           <h1 className="mt-1 max-w-3xl break-words font-serif text-3xl">
             {data.title}
@@ -480,13 +494,22 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
             {data.objective}
           </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          onClick={() => setLocation("/creator/library")}
-        >
-          <ArrowLeft className="h-4 w-4" /> Library
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setLocation("/creator/ideas")}
+          >
+            <Lightbulb className="h-4 w-4" /> Idea Bank
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setLocation("/creator/library")}
+          >
+            <ArrowLeft className="h-4 w-4" /> Library
+          </Button>
+        </div>
       </div>
       <section className={cn(card, "mt-5")}>
         <div className="flex flex-wrap items-start justify-between gap-3">

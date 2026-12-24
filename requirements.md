@@ -88,6 +88,29 @@ Ideas, assets/kits, versions, publications, and Audience Signals are distinct co
 7. Isolated full migration replay and seeded legacy Business preservation pass; focused AI/layout/export/UI/tRPC/persistence/ownership/version tests, previous Group 3 and Business regressions, TypeScript, production build and diff checks pass.
 8. All changes stay on `creator-g1-workspace-foundation`; no shared/live migration, merge to main, deployment or release occurs.
 
+## Group 5: approved Creator Idea Bank
+
+- Add a separate Creator-only Idea Bank for ideas the Creator explicitly saves from Make Something Different or adds manually. Alternatives remain transient unless Save idea is chosen; do not auto-copy Calendar ideas or insert Bank ideas into the Calendar.
+- The Creator can search title, objective and brief; filter by short-video/carousel format; browse active or archived entries; edit active entries; archive and restore without permanent deletion. Bound and paginate results from the server.
+- Title, objective, format and brief are the saved idea. Only currently preferred Creator formats can be newly saved, edited or used for generation. Existing entries remain readable/archivable if preferences later change; restore requires a currently supported format.
+- Add a visible Idea Bank destination to Creator navigation using the existing visual identity. Keep Calendar (planned creation days), Idea Bank (saved unscheduled ideas), and Library (kits and immutable versions) distinct. No new Business navigation or Library changes.
+- Create a kit only after explicit selection of an active owned saved idea, through the existing kit engine. Snapshot the exact saved title, objective, format and brief when reserving generation. Subsequent edits, archiving and restoration never change existing kit/version/slide rows.
+- Repeated saves and repeated create/open requests are idempotent. Concurrent edits use revision checks rather than overwriting silently. Content changes may create a kit for the new content revision; archiving/restoring alone must not create duplicate kits.
+- All ownership comes from authenticated user/Creator workspace resolution. No admin bypass, caller-supplied owner, Business-profile context or shared records. Saving/managing ideas never calls AI; only existing explicitly requested alternatives/kit actions may use their established provider.
+- No Audience Signals, external research, automatic social collection, manual publication tracking, Creator publishing/scheduling, automatic Calendar placement, permanent deletion, or carousel layout/output refinement. Carousel polish and additional visual/live-output testing are deferred at the user's request.
+- Prepare additive migration 0022 and retain old Calendar/alternative kit sources and nullable backward-compatible fields. Perform only necessary focused automated safety/regression/build checks in isolated databases; no browser/visual or paid provider tests for Group 5.
+- Keep all code on the existing feature branch and push it. No shared/live migrations, merge/push to main, checkpoint, deployment or release.
+
+### Group 5 acceptance criteria
+
+1. Saving an alternative or adding a manual idea persists only an owned Bank entry; no AI, Calendar, kit or Library write occurs.
+2. Search matches the saved title/objective/brief and respects workspace, status, format and pagination filters; SQL wildcard characters in user text are treated literally.
+3. Edits are explicit and revision-fenced; archive/restore is recoverable and preference-checked where applicable. Duplicate/concurrent saves do not duplicate an entry.
+4. A selected supported active Bank entry creates/opens one kit per content revision; stale/foreign/archived sources cannot spend provider calls. Existing source paths and short-video/carousel outputs remain unchanged.
+5. Existing Bank-sourced kits keep their immutable source snapshot and all saved versions after Bank edit/archive/restore. Bank status changes alone do not fork the kit.
+6. New APIs, navigation, save form, list/search/filter/empty/error states and kit-source labels are coherent. Owner checks, migration compatibility and seeded Business preservation pass focused tests; TypeScript/build/diff validation pass.
+7. No production/shared data or publication effects occur; only the feature branch is committed/pushed.
+
 ## Change control
 
-Groups 2, 3 and 4 are authorized only within their exact bounds above. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Later groups still require their own impact explanation and approval.
+Groups 2, 3, 4 and 5 are authorized only within their exact bounds above. Group 5 extends transient alternatives only when the Creator explicitly saves them and adds a separate Bank kit source; all earlier preservation rules remain. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Later groups still require their own impact explanation and approval.

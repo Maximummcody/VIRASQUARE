@@ -20,6 +20,12 @@ import {
   listCreatorKits,
   retryCreatorKitVersion,
 } from "../creatorKits";
+import {
+  listCreatorIdeaBank,
+  saveCreatorIdea,
+  setCreatorIdeaStatus,
+  updateCreatorIdea,
+} from "../creatorIdeaBank";
 
 const unique = <T>(items: T[]) => new Set(items).size === items.length;
 const draft = z
@@ -68,6 +74,14 @@ const expectedRevision = z.number().int().nonnegative();
 
 const ownedId = z.number().int().positive();
 const kitIdea = z
+  .object({
+    title: z.string().trim().min(1).max(300),
+    objective: z.string().trim().min(1).max(100),
+    format: z.enum(creatorFormatValues),
+    brief: z.string().trim().min(1).max(2000),
+  })
+  .strict();
+const bankIdea = z
   .object({
     title: z.string().trim().min(1).max(300),
     objective: z.string().trim().min(1).max(100),
@@ -138,6 +152,7 @@ export const creatorRouter = router({
       z.discriminatedUnion("source", [
         z.object({ source: z.literal("calendar"), ideaId: ownedId }).strict(),
         z.object({ source: z.literal("alternative"), idea: kitIdea }).strict(),
+        z.object({ source: z.literal("idea_bank"), ideaId: ownedId, expectedRevision }).strict(),
       ])
     )
     .mutation(({ ctx, input }) => createCreatorKit(ctx.user.id, input)),
@@ -164,4 +179,38 @@ export const creatorRouter = router({
     .mutation(({ ctx, input }) =>
       retryCreatorKitVersion(ctx.user.id, input.kitId, input.versionId)
     ),
+  ideaBank: router({
+    list: protectedProcedure
+      .input(
+        z.object({
+          status: z.enum(["active", "archived"]).default("active"),
+          search: z.string().trim().max(2000).optional(),
+          format: z.enum(creatorFormatValues).optional(),
+          limit: z.number().int().min(1).max(50).optional(),
+          cursor: ownedId.optional(),
+        }).strict()
+      )
+      .query(({ ctx, input }) => listCreatorIdeaBank(ctx.user.id, input)),
+    save: protectedProcedure
+      .input(
+        z.object({
+          source: z.enum(["manual", "alternative"]),
+          idea: bankIdea,
+          requestKey: z.string().uuid(),
+        }).strict()
+      )
+      .mutation(({ ctx, input }) => saveCreatorIdea(ctx.user.id, input)),
+    update: protectedProcedure
+      .input(z.object({ ideaId: ownedId, expectedRevision, idea: bankIdea }).strict())
+      .mutation(({ ctx, input }) => updateCreatorIdea(ctx.user.id, input)),
+    setStatus: protectedProcedure
+      .input(
+        z.object({
+          ideaId: ownedId,
+          expectedRevision,
+          status: z.enum(["active", "archived"]),
+        }).strict()
+      )
+      .mutation(({ ctx, input }) => setCreatorIdeaStatus(ctx.user.id, input)),
+  }),
 });

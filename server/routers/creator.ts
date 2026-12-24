@@ -71,7 +71,7 @@ const kitIdea = z
   .object({
     title: z.string().trim().min(1).max(300),
     objective: z.string().trim().min(1).max(100),
-    format: z.literal("short_video_kit"),
+    format: z.enum(creatorFormatValues),
     brief: z.string().trim().min(1).max(2000),
   })
   .strict();
@@ -123,10 +123,15 @@ export const creatorRouter = router({
     ),
   alternatives: protectedProcedure
     .input(
-      z.object({ direction: z.string().trim().max(1000).optional() }).strict()
+      z
+        .object({
+          direction: z.string().trim().max(1000).optional(),
+          format: z.enum(creatorFormatValues).optional(),
+        })
+        .strict()
     )
     .mutation(({ ctx, input }) =>
-      getCreatorAlternatives(ctx.user.id, input.direction)
+      getCreatorAlternatives(ctx.user.id, input.direction, input.format)
     ),
   createKit: protectedProcedure
     .input(

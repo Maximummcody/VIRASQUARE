@@ -189,6 +189,49 @@ function buttonLabels(markup: string): string[] {
   );
 }
 
+const carouselSlides = [
+  {
+    role: "cover",
+    layout: "cover",
+    eyebrow: "A practical guide",
+    headline: "A clear first step",
+    body: "Start with one useful idea.",
+    items: [],
+  },
+  {
+    role: "teach",
+    layout: "statement",
+    eyebrow: "The principle",
+    headline: "Make the idea specific",
+    body: "One focused point is easier to explain.",
+    items: [],
+  },
+  {
+    role: "teach",
+    layout: "checklist",
+    eyebrow: "A quick check",
+    headline: "Look for useful details",
+    body: "Use these prompts before you begin.",
+    items: ["Name the audience", "Choose one example"],
+  },
+  {
+    role: "practice",
+    layout: "steps",
+    eyebrow: "Try it",
+    headline: "Turn the thought into action",
+    body: "Keep the first attempt manageable.",
+    items: ["Write one sentence"],
+  },
+  {
+    role: "close",
+    layout: "close",
+    eyebrow: "Takeaway",
+    headline: "Keep practicing the basics",
+    body: "Return to the idea and refine it.",
+    items: [],
+  },
+];
+
 function renderHomeAfterLazyChildren(
   element: React.ReactElement
 ): Promise<string> {
@@ -401,7 +444,126 @@ describe("Creator and workspace UI regressions", () => {
     ).toBe(false);
   });
 
-  it("offers Calendar kit creation for short video only and labels carousel as later phase", () => {
+  it("offers Today kit creation for both short-video and carousel ideas", () => {
+    setCreatorState("completed");
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    mocks.creatorProfile.data.preferredFormats = [
+      "short_video_kit",
+      "carousel_kit",
+    ];
+    mocks.creatorWeek.data = {
+      plan: { status: "ready", leaseExpiresAt: null },
+      ideas: ["short_video_kit", "carousel_kit"].map((format, index) => ({
+        id: index + 21,
+        title: `Today idea ${index + 1}`,
+        objective: "Explain a useful habit",
+        format,
+        brief: "A profile-based creation idea.",
+        creationDate: today,
+      })),
+    };
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+    const todayMarkup = markup.slice(
+      markup.indexOf("Ideas for today"),
+      markup.indexOf("Make Something Different")
+    );
+    expect(
+      buttonLabels(todayMarkup).filter(label => label === "Create / open kit")
+    ).toHaveLength(2);
+    expect(markup).not.toContain("kit creation is planned for a later");
+    expect(markup).toContain("Today idea 1");
+    expect(markup).toContain("Today idea 2");
+  });
+
+  it("previews and labels carousel downloads while preserving an older ready version after newer failure", () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/kit/45";
+    mocks.creatorKit.data = {
+      id: 45,
+      workspaceId: 12,
+      userId: 3,
+      source: "alternative",
+      sourceKey: "alternative:request-45",
+      calendarIdeaId: null,
+      title: "A saved carousel",
+      objective: "Explain a useful idea",
+      format: "carousel_kit",
+      brief: "A profile-based carousel idea.",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      latestVersion: {
+        id: 12,
+        versionNumber: 2,
+        status: "retry_needed",
+        errorCode: "generation_unavailable",
+        leaseExpiresAt: null,
+      },
+      latestReadyVersion: { id: 11, versionNumber: 1 },
+      versions: [
+        {
+          id: 12,
+          kitId: 45,
+          workspaceId: 12,
+          versionNumber: 2,
+          status: "retry_needed",
+          hook: null,
+          script: null,
+          filmingGuidance: null,
+          caption: null,
+          designSystem: null,
+          rendererVersion: null,
+          slides: [],
+          errorCode: "generation_unavailable",
+          leaseExpiresAt: null,
+          createdAt: "2026-01-02T00:00:00.000Z",
+          updatedAt: "2026-01-02T00:00:00.000Z",
+        },
+        {
+          id: 11,
+          kitId: 45,
+          workspaceId: 12,
+          versionNumber: 1,
+          status: "ready",
+          hook: null,
+          script: null,
+          filmingGuidance: null,
+          caption: "A caption saved with this carousel.",
+          designSystem: "editorial_explainer",
+          rendererVersion: "v1",
+          slides: carouselSlides,
+          errorCode: null,
+          leaseExpiresAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+    const labels = buttonLabels(markup);
+
+    expect(markup).toContain("CREATOR KIT · Carousel kit");
+    expect(markup).toContain("Carousel preview");
+    expect(markup).toContain("A clear first step");
+    expect(markup).toContain("A caption saved with this carousel.");
+    expect(labels).toContain("Download this slide (PNG)");
+    expect(labels).toContain("Download all (ZIP)");
+    expect(markup).toContain("Version 1");
+    expect(labels).toContain("Retry this version");
+
+    mocks.creatorKit.data.versions[1].rendererVersion = "v99";
+    const unsupportedMarkup = renderToStaticMarkup(
+      React.createElement(CreatorWorkspace)
+    );
+    expect(unsupportedMarkup).toContain("Carousel preview unavailable.");
+    expect(unsupportedMarkup).toContain(
+      "no short-video output will be shown instead"
+    );
+    expect(unsupportedMarkup).not.toContain("HOOK · VERSION 1");
+  });
+
+  it("offers Calendar kit opening for both formats without generating during render", () => {
     setCreatorState("completed");
     mocks.location = "/creator/calendar";
     const idea = (id: number, format: string) => ({
@@ -420,10 +582,10 @@ describe("Creator and workspace UI regressions", () => {
     const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
     const labels = buttonLabels(markup);
 
-    expect(labels).toContain("Create / open kit");
-    expect(markup).toContain(
-      "Carousel idea · kit creation is planned for a later phase."
+    expect(labels.filter(label => label === "Create / open kit")).toHaveLength(
+      2
     );
+    expect(markup).not.toContain("kit creation is planned for a later phase");
     expect(mocks.calls.some(call => call.key === "creator.createKit")).toBe(
       false
     );

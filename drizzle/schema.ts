@@ -1,4 +1,5 @@
-import { boolean, foreignKey, index, int, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { boolean, foreignKey, index, int, json, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { designSystemValues, slideLayoutValues, slideRoleValues } from "../shared/creatorCarousel";
 
 export const users = mysqlTable("users", {
   id: int("id").autoincrement().primaryKey(),
@@ -160,7 +161,7 @@ export const creatorKits = mysqlTable("creator_kits", {
   calendarIdeaId: int("calendarIdeaId"),
   title: varchar("title", { length: 300 }).notNull(),
   objective: varchar("objective", { length: 100 }).notNull(),
-  format: mysqlEnum("format", ["short_video_kit"]).notNull(),
+  format: mysqlEnum("format", ["short_video_kit", "carousel_kit"]).notNull(),
   brief: text("brief").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
@@ -185,6 +186,8 @@ export const creatorKitVersions = mysqlTable("creator_kit_versions", {
   script: text("script"),
   filmingGuidance: text("filmingGuidance"),
   caption: text("caption"),
+  designSystem: mysqlEnum("designSystem", designSystemValues),
+  rendererVersion: varchar("rendererVersion", { length: 20 }),
   errorCode: varchar("errorCode", { length: 80 }),
   generationToken: varchar("generationToken", { length: 36 }),
   leaseExpiresAt: timestamp("leaseExpiresAt"),
@@ -193,8 +196,28 @@ export const creatorKitVersions = mysqlTable("creator_kit_versions", {
 }, (table) => [
   uniqueIndex("creator_kit_version_idx").on(table.kitId, table.versionNumber),
   uniqueIndex("creator_kit_request_idx").on(table.workspaceId, table.requestKey),
+  uniqueIndex("creator_version_owner_tuple_idx").on(table.id, table.kitId, table.workspaceId),
   index("creator_kit_version_owner_idx").on(table.workspaceId, table.kitId, table.status),
   foreignKey({ name: "creator_version_kit_workspace_fk", columns: [table.kitId, table.workspaceId], foreignColumns: [creatorKits.id, creatorKits.workspaceId] }).onDelete("cascade"),
+]);
+
+export const creatorKitSlides = mysqlTable("creator_kit_slides", {
+  id: int("id").autoincrement().primaryKey(),
+  versionId: int("versionId").notNull(),
+  kitId: int("kitId").notNull(),
+  workspaceId: int("workspaceId").notNull(),
+  slideNumber: int("slideNumber").notNull(),
+  role: mysqlEnum("role", slideRoleValues).notNull(),
+  layout: mysqlEnum("layout", slideLayoutValues).notNull(),
+  eyebrow: varchar("eyebrow", { length: 40 }).notNull(),
+  headline: varchar("headline", { length: 100 }).notNull(),
+  body: varchar("body", { length: 240 }).notNull(),
+  items: json("items").$type<string[]>().notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("creator_slide_order_idx").on(table.versionId, table.slideNumber),
+  index("creator_slide_owner_idx").on(table.workspaceId, table.kitId, table.versionId, table.slideNumber),
+  foreignKey({ name: "creator_slide_version_owner_fk", columns: [table.versionId, table.kitId, table.workspaceId], foreignColumns: [creatorKitVersions.id, creatorKitVersions.kitId, creatorKitVersions.workspaceId] }).onDelete("cascade"),
 ]);
 
 export type CreatorKit = typeof creatorKits.$inferSelect;

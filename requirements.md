@@ -66,6 +66,28 @@ Ideas, assets/kits, versions, publications, and Audience Signals are distinct co
 8. TypeScript, focused Creator unit/UI/router/database tests, isolated full-migration-chain and legacy Business preservation tests, production build, and diff validation pass.
 9. Group 3 code stays on the feature branch; no shared/live migration, merge to main, deployment or app release occurs.
 
+## Group 4: approved Creator carousel kits
+
+- Allow an owned planned `carousel_kit` Calendar idea or explicitly selected carousel alternative to produce a complete designed carousel kit and caption. Creator alternatives remain transient and do not change the saved Calendar.
+- Only offer formats supported by the Creator's saved `preferredFormats`; retain the short-video choice and behavior for creators who chose short video.
+- Produce a coherent, useful multi-slide sequence with cover, distinct teaching/practice slides, and close. Select a suitable visual system per content (for example editorial explainer, action path, checklist, comparison, myth/fact, or story arc) instead of repeating one card layout.
+- Render text, shapes and diagrams as deterministic editable-quality vector layouts from the saved structured slide copy; do not ask an image model to draw text. No research, current-trend claims, invented statistics, or unsupported personal outcomes; use only Creator profile plus the selected idea.
+- Deliver independent 4:5 portrait PNG slides (1080×1350) and a download-all ZIP. Use a generous platform-tolerant safe area: at least 10% left/right and 13.5% top/bottom. All important text, labels, and focal graphics remain inside this area; only nonessential background decoration may bleed to canvas edges. Never crop the safe-area content to fit another placement.
+- Validate text and layout bounds before saving a version. If the copy cannot fit, reject/split it into more slides within the slide limit rather than shrink text illegibly or overflow; generation failure is visible and explicitly retryable.
+- Preserve saved versions and exact slide/caption content. A failed new version cannot erase an earlier ready short-video or carousel version. Creator Library and kit detail clearly distinguish both kit formats and their deliverables.
+- No Business Library/visual/publishing changes, Creator publishing/scheduling, external image/video generation, persistent Idea Bank, Audience Signals, editing/archiving/deleting kits, live/shared DDL, merge to main, deployment, or release in Group 4.
+
+### Group 4 acceptance criteria
+
+1. An owned supported carousel Calendar idea or an explicitly chosen carousel alternative creates a Creator-only carousel kit; unsupported preferred formats, foreign ideas and carousel-to-video mismatches are rejected before provider calls.
+2. The AI returns strict, bounded slide copy and caption in one structured request, with 5–8 distinct role-based slides and a per-kit visual system; no provider call draws/renders text or invokes research/media/publishing.
+3. Text, labels and focal graphic bounds stay within the exact 10% horizontal and 13.5% vertical safe-area rectangle on every slide. Layout overflow is rejected before persistence; preview/PNG export uses the saved layout version and exact saved copy.
+4. Each slide downloads as a standalone 1080×1350 PNG; download-all ZIP contains those individual PNGs with stable slide order/names. No slide is published or sent automatically.
+5. Creator Library displays carousel and short-video kits without mixing Business rows; versions/history remain immutable, failed versions preserve prior ready output, and explicit retry/version creation is idempotent/fenced.
+6. Authenticated user/workspace ownership and FK pairing cover all kit, version, slide and query/download paths; application admins do not bypass owner checks.
+7. Isolated full migration replay and seeded legacy Business preservation pass; focused AI/layout/export/UI/tRPC/persistence/ownership/version tests, previous Group 3 and Business regressions, TypeScript, production build and diff checks pass.
+8. All changes stay on `creator-g1-workspace-foundation`; no shared/live migration, merge to main, deployment or release occurs.
+
 ## Change control
 
-Groups 2 and 3 are authorized only within their exact bounds above. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Later groups still require their own impact explanation and approval.
+Groups 2, 3 and 4 are authorized only within their exact bounds above. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Later groups still require their own impact explanation and approval.

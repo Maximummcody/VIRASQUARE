@@ -148,6 +148,13 @@
       "when": 1798132908439,
       "tag": "0020_creator_kits",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "5",
+      "when": 1798134260000,
+      "tag": "0021_creator_carousel_slides",
+      "breakpoints": true
     }
   ]
 }

@@ -17,8 +17,19 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { toast } from "sonner";
+import { CreatorCarousel } from "./CreatorCarousel";
+import {
+  creatorCarouselRendererVersion,
+  creatorCarouselSlidesSchema,
+  creatorCarouselSlideSchema,
+  designSystemValues,
+  renderCreatorCarouselSlide,
+  type CreatorCarouselSlide,
+} from "@shared/creatorCarousel";
 
 type KitStatus = "generating" | "ready" | "retry_needed";
+type KitFormat = "short_video_kit" | "carousel_kit";
+type DesignSystem = (typeof designSystemValues)[number];
 type KitSummary = {
   id: number;
   workspaceId: number;
@@ -28,7 +39,7 @@ type KitSummary = {
   calendarIdeaId: number | null;
   title: string;
   objective: string;
-  format: "short_video_kit";
+  format: KitFormat;
   brief: string;
   createdAt: Date | string;
   updatedAt: Date | string;
@@ -52,6 +63,9 @@ type KitDetail = KitSummary & {
     script: string | null;
     filmingGuidance: string | null;
     caption: string | null;
+    designSystem: DesignSystem | null;
+    rendererVersion: string | null;
+    slides: CreatorCarouselSlide[];
     errorCode: string | null;
     leaseExpiresAt: Date | string | null;
     createdAt: Date | string;
@@ -66,6 +80,55 @@ function statusLabel(status?: KitStatus | null) {
   if (status === "generating") return "Preparing";
   if (status === "retry_needed") return "Needs retry";
   return "No version yet";
+}
+function formatLabel(format: KitFormat) {
+  return format === "carousel_kit" ? "Carousel kit" : "Short-video kit";
+}
+function validatedCarouselSlides(
+  version: KitDetail["versions"][number]
+): CreatorCarouselSlide[] | null {
+  if (
+    version.designSystem === null ||
+    !designSystemValues.includes(version.designSystem) ||
+    version.rendererVersion !== creatorCarouselRendererVersion ||
+    typeof version.caption !== "string" ||
+    !version.caption.trim() ||
+    !Array.isArray(version.slides) ||
+    version.slides.length < 5 ||
+    version.slides.length > 8
+  ) {
+    return null;
+  }
+  const normalized = version.slides.map(slide => ({
+    role: slide.role,
+    layout: slide.layout,
+    eyebrow: slide.eyebrow,
+    headline: slide.headline,
+    body: slide.body,
+    items: slide.items,
+  }));
+  const parsed = normalized.map(slide =>
+    creatorCarouselSlideSchema.safeParse(slide)
+  );
+  if (!parsed.every(result => result.success)) return null;
+  const slides = parsed.map(result =>
+    result.success ? result.data : ({} as CreatorCarouselSlide)
+  );
+  if (!creatorCarouselSlidesSchema.safeParse(slides).success) return null;
+  try {
+    slides.forEach((slide, index) =>
+      renderCreatorCarouselSlide(
+        slide,
+        version.designSystem!,
+        index,
+        slides.length,
+        version.rendererVersion!
+      )
+    );
+  } catch {
+    return null;
+  }
+  return slides;
 }
 function isExpired(value?: Date | string | null) {
   return Boolean(value && new Date(value).getTime() <= Date.now());
@@ -87,8 +150,8 @@ function CreatorLibrary() {
           </p>
           <h1 className="mt-1 font-serif text-3xl">Your saved kits</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-[#68778D]">
-            Short-video preparation you chose to create. Each version stays in
-            your Creator workspace.
+            Short-video preparation and designed carousel slides you chose to
+            create. Carousel slides can be downloaded; nothing is published.
           </p>
         </div>
         <Button
@@ -131,8 +194,8 @@ function CreatorLibrary() {
         <section className={cn(card, "mt-5 border-dashed bg-[#FBFCFE]")}>
           <h2 className="font-serif text-2xl">No kits saved yet.</h2>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-[#68778D]">
-            When you choose to prepare a short-video idea, its kit and versions
-            will be kept here. Nothing is generated until you ask.
+            When you choose to prepare a short-video or carousel idea, its kit
+            and versions will be kept here. Nothing is generated until you ask.
           </p>
           <Button
             type="button"
@@ -149,6 +212,7 @@ function CreatorLibrary() {
               <article key={item.id} className={card}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
+                    {formatLabel(item.format)} ·{" "}
                     {item.source === "calendar"
                       ? "Calendar idea"
                       : "Chosen alternative"}
@@ -202,7 +266,7 @@ function CreatorLibrary() {
           </div>
           <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs text-[#718097]">
-              Saved Creator kits · no publishing or exporting
+              Saved Creator kits · carousel downloads available · no publishing
             </span>
             <div className="flex gap-2">
               <Button
@@ -394,12 +458,17 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
       </section>
     );
 
+  const activeCarouselSlides =
+    data.format === "carousel_kit" && activeVersion?.status === "ready"
+      ? validatedCarouselSlides(activeVersion)
+      : null;
+
   return (
     <>
       <div className="mt-6 flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-[10px] font-bold uppercase tracking-[.14em] text-[#2563EB]">
-            CREATOR KIT ·{" "}
+            CREATOR KIT · {formatLabel(data.format)} ·{" "}
             {data.source === "calendar"
               ? "CALENDAR IDEA"
               : "CHOSEN ALTERNATIVE"}
@@ -471,44 +540,82 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
         <section className="min-w-0 space-y-3">
           {activeVersion ? (
             activeVersion.status === "ready" ? (
-              <>
-                <article className={cn(card, "min-w-0 break-words")}>
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
-                    HOOK · VERSION {activeVersion.versionNumber}
+              data.format === "carousel_kit" ? (
+                activeCarouselSlides ? (
+                  <>
+                    <CreatorCarousel
+                      slides={activeCarouselSlides}
+                      designSystem={activeVersion.designSystem!}
+                      rendererVersion={activeVersion.rendererVersion!}
+                      kitId={data.id}
+                      versionNumber={activeVersion.versionNumber}
+                    />
+                    <article className={cn(card, "min-w-0 break-words")}>
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
+                        CAPTION · VERSION {activeVersion.versionNumber}
+                      </p>
+                      <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-7 text-[#293951]">
+                        {activeVersion.caption}
+                      </p>
+                    </article>
+                    <p role="status" className="text-xs text-[#17603A]">
+                      Saved in your Creator Library. Slides are preparation
+                      assets only—not a publication.
+                    </p>
+                  </>
+                ) : (
+                  <section role="alert" className={card}>
+                    <p className="flex items-center gap-2 font-semibold text-amber-950">
+                      <CircleAlert className="h-4 w-4" />
+                      Carousel preview unavailable.
+                    </p>
+                    <p className="mt-2 text-sm leading-6 text-[#68778D]">
+                      This saved carousel version has missing or unsupported
+                      design metadata. It cannot be rendered safely; no
+                      short-video output will be shown instead.
+                    </p>
+                  </section>
+                )
+              ) : (
+                <>
+                  <article className={cn(card, "min-w-0 break-words")}>
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
+                      HOOK · VERSION {activeVersion.versionNumber}
+                    </p>
+                    <p className="mt-2 break-words text-lg font-semibold leading-7">
+                      {activeVersion.hook}
+                    </p>
+                  </article>
+                  <article className={cn(card, "min-w-0 break-words")}>
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
+                      SCRIPT
+                    </p>
+                    <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-7 text-[#293951]">
+                      {activeVersion.script}
+                    </p>
+                  </article>
+                  <article className={cn(card, "min-w-0 break-words")}>
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
+                      FILMING GUIDANCE
+                    </p>
+                    <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-7 text-[#293951]">
+                      {activeVersion.filmingGuidance}
+                    </p>
+                  </article>
+                  <article className={cn(card, "min-w-0 break-words")}>
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
+                      CAPTION
+                    </p>
+                    <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-7 text-[#293951]">
+                      {activeVersion.caption}
+                    </p>
+                  </article>
+                  <p role="status" className="text-xs text-[#17603A]">
+                    Saved in your Creator Library. This output is preparation
+                    text only—not a video or publication.
                   </p>
-                  <p className="mt-2 break-words text-lg font-semibold leading-7">
-                    {activeVersion.hook}
-                  </p>
-                </article>
-                <article className={cn(card, "min-w-0 break-words")}>
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
-                    SCRIPT
-                  </p>
-                  <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-7 text-[#293951]">
-                    {activeVersion.script}
-                  </p>
-                </article>
-                <article className={cn(card, "min-w-0 break-words")}>
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
-                    FILMING GUIDANCE
-                  </p>
-                  <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-7 text-[#293951]">
-                    {activeVersion.filmingGuidance}
-                  </p>
-                </article>
-                <article className={cn(card, "min-w-0 break-words")}>
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
-                    CAPTION
-                  </p>
-                  <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-7 text-[#293951]">
-                    {activeVersion.caption}
-                  </p>
-                </article>
-                <p role="status" className="text-xs text-[#17603A]">
-                  Saved in your Creator Library. This output is preparation text
-                  only—not a video or publication.
-                </p>
-              </>
+                </>
+              )
             ) : (
               <section className={card}>
                 <p className="flex items-center gap-2 font-semibold text-amber-950">
@@ -534,7 +641,8 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
           <section className={card}>
             <h2 className="font-semibold">Version history</h2>
             <p className="mt-1 text-xs leading-5 text-[#718097]">
-              Older versions stay saved and can be opened at any time.
+              Older versions stay saved and can be opened at any time. Carousel
+              previews and downloads use the saved slides for that version.
             </p>
             <div className="mt-3 space-y-2">
               {data.versions.map(version => (
@@ -585,7 +693,8 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
           </Button>
           <p className="text-xs leading-5 text-[#718097]">
             A new version is created only when you ask. Saved versions cannot be
-            edited, deleted, exported, or published here.
+            edited, deleted, or published here. Carousel slides can be
+            downloaded individually or together.
           </p>
         </aside>
       </div>

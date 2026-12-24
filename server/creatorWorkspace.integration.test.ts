@@ -30,6 +30,7 @@ import {
   creatorProfiles,
   creatorKits,
   creatorKitVersions,
+  creatorKitSlides,
   productMedia,
   products,
   socialAccounts,
@@ -43,6 +44,10 @@ import {
 import { getDb } from "./db";
 import type { TrpcContext } from "./_core/context";
 import { appRouter } from "./routers";
+import {
+  CREATOR_CAROUSEL_SAFE_AREA,
+  renderCreatorCarouselSlide,
+} from "../shared/creatorCarousel";
 
 const explicitlyOptedIn = process.env.VIRASQUARE_TEST_CREATORS === "1";
 
@@ -429,14 +434,14 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       entries: MigrationEntry[];
     };
     const throughLegacySchema = journal.entries.filter(entry => entry.idx < 18);
-    const fullChain = journal.entries.filter(entry => entry.idx <= 20);
+    const fullChain = journal.entries.filter(entry => entry.idx <= 21);
     if (
       throughLegacySchema.length !== 18 ||
-      fullChain.length !== 21 ||
-      fullChain.at(-1)?.tag !== "0020_creator_kits"
+      fullChain.length !== 22 ||
+      fullChain.at(-1)?.tag !== "0021_creator_carousel_slides"
     ) {
       throw new Error(
-        "Expected the complete migration chain from 0000 through 0020."
+        "Expected the complete migration chain from 0000 through 0021."
       );
     }
 
@@ -945,7 +950,7 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     brief: "Demonstrate a practical mug-care routine without being on camera.",
   });
 
-  it("authenticates every kit endpoint and rejects malformed, foreign, carousel and forged-owner requests before provider spend", async () => {
+  it("authenticates every kit endpoint and rejects malformed, foreign, unsupported formats and forged-owner requests before provider spend", async () => {
     const owner = user(creatorOnlyOpenIds[0]!);
     const admin = user(legacyOpenIds[1]!);
     provider.requestOpenAiStructuredText.mockReset();
@@ -963,14 +968,6 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     ];
     for (const request of requests)
       await expect(request()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    const plan = await caller(owner).creator.week({ weekStart: "2026-12-21" });
-    const carousel = plan!.ideas.find(idea => idea.format === "carousel_kit")!;
-    await expect(
-      caller(owner).creator.createKit({
-        source: "calendar",
-        ideaId: carousel.id,
-      })
-    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
     const foreignPlan = await caller(user(creatorOnlyOpenIds[2]!)).creator.week(
       { weekStart: "2026-12-21" }
     );
@@ -986,7 +983,7 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     for (const payload of [
       {
         source: "alternative",
-        idea: { ...alternative("Bad"), format: "carousel_kit" },
+        idea: { ...alternative("Bad"), format: "flyer" },
       },
       { source: "alternative", idea: { ...alternative("Bad"), title: " " } },
       { source: "alternative", idea: alternative("Bad"), userId: admin.id },
@@ -1425,6 +1422,695 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       ).latestReadyVersion!.versionNumber
     ).toBe(1);
     expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+  });
+
+  const carouselOutput = (label = "original") =>
+    JSON.stringify({
+      designSystem: "editorial_explainer",
+      caption: `A calm, practical mug-care routine. ${label}.`,
+      slides: [
+        {
+          role: "cover",
+          layout: "cover",
+          eyebrow: "MUG CARE",
+          headline: `A gentler routine for handmade mugs ${label}`,
+          body: "Small habits can make everyday care feel easy.",
+          items: [],
+        },
+        {
+          role: "teach",
+          layout: "statement",
+          eyebrow: "DRYING",
+          headline: `A little air helps a mug dry ${label}`,
+          body: "Let the mug dry fully before putting it away.",
+          items: [],
+        },
+        {
+          role: "practice",
+          layout: "checklist",
+          eyebrow: "TRY THIS",
+          headline: `Use this quick drying checklist ${label}`,
+          body: "A simple pause can help keep the routine tidy.",
+          items: ["Set it on a clean towel.", "Give it room to air-dry."],
+        },
+        {
+          role: "teach",
+          layout: "split",
+          eyebrow: "STORAGE",
+          headline: `Give every mug a steady shelf ${label}`,
+          body: "Choose a stable place where the handle is easy to reach.",
+          items: ["Leave a little space.", "Keep the shelf easy to reach."],
+        },
+        {
+          role: "close",
+          layout: "close",
+          eyebrow: "ONE SMALL HABIT",
+          headline: `Keep your favorite mug ready ${label}`,
+          body: "Try one gentle step the next time you wash a mug.",
+          items: [],
+        },
+      ],
+    });
+
+  const carouselAlternative = (title: string, brief: string) => ({
+    title,
+    objective: "Teach a practical mug-care habit",
+    format: "carousel_kit" as const,
+    brief,
+  });
+
+  it("creates a planned carousel with ordered saved slides and enforces owner-scoped kit access", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const foreign = user(creatorOnlyOpenIds[2]!);
+    const admin = user(legacyOpenIds[1]!);
+    const beforePlan = await caller(owner).creator.week({
+      weekStart: "2026-12-21",
+    });
+    const idea = beforePlan!.ideas.find(
+      item => item.format === "carousel_kit"
+    )!;
+    const calendarBefore = await database!.select().from(creatorCalendarIdeas);
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(carouselOutput("planned"));
+
+    const created = await caller(owner).creator.createKit({
+      source: "calendar",
+      ideaId: idea.id,
+    });
+    expect(created).toMatchObject({
+      userId: owner.id,
+      workspaceId: expect.any(Number),
+      calendarIdeaId: idea.id,
+      source: "calendar",
+      format: "carousel_kit",
+      title: idea.title,
+      latestVersion: { status: "ready", versionNumber: 1, errorCode: null },
+      latestReadyVersion: { versionNumber: 1 },
+    });
+    expect(created.versions).toHaveLength(1);
+    const version = created.versions[0]!;
+    expect(version).toMatchObject({
+      versionNumber: 1,
+      status: "ready",
+      hook: null,
+      script: null,
+      filmingGuidance: null,
+      designSystem: "editorial_explainer",
+      rendererVersion: "v1",
+      caption: "A calm, practical mug-care routine. planned.",
+    });
+    expect(version.slides.map(slide => slide.slideNumber)).toEqual([
+      1, 2, 3, 4, 5,
+    ]);
+    expect(version.slides.map(slide => [slide.role, slide.layout])).toEqual([
+      ["cover", "cover"],
+      ["teach", "statement"],
+      ["practice", "checklist"],
+      ["teach", "split"],
+      ["close", "close"],
+    ]);
+    expect(version.slides.map(slide => slide.headline)).toEqual([
+      "A gentler routine for handmade mugs planned",
+      "A little air helps a mug dry planned",
+      "Use this quick drying checklist planned",
+      "Give every mug a steady shelf planned",
+      "Keep your favorite mug ready planned",
+    ]);
+    expect(version.slides.every(slide => slide.versionId === version.id)).toBe(
+      true
+    );
+    expect(version.slides.every(slide => slide.kitId === created.id)).toBe(
+      true
+    );
+    expect(
+      version.slides.every(slide => slide.workspaceId === created.workspaceId)
+    ).toBe(true);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    const generationRequest = provider.requestOpenAiStructuredText.mock
+      .calls[0]![0] as {
+      schemaName: string;
+      schema: { properties: Record<string, { enum?: string[] }> };
+    };
+    expect(generationRequest.schemaName).toBe("creator_carousel_kit");
+    expect(generationRequest.schema.properties.designSystem.enum).toEqual([
+      "editorial_explainer",
+      "action_path",
+      "checklist",
+      "comparison",
+      "myth_fact",
+      "story_arc",
+    ]);
+
+    for (const [index, slide] of version.slides.entries()) {
+      const rendered = renderCreatorCarouselSlide(
+        {
+          role: slide.role,
+          layout: slide.layout,
+          eyebrow: slide.eyebrow,
+          headline: slide.headline,
+          body: slide.body,
+          items: slide.items,
+        },
+        version.designSystem!,
+        index,
+        version.slides.length,
+        version.rendererVersion ?? "v1"
+      );
+      expect(rendered.svg).toContain('viewBox="0 0 1080 1350"');
+      for (const box of rendered.bounds) {
+        expect(box.x).toBeGreaterThanOrEqual(
+          CREATOR_CAROUSEL_SAFE_AREA.x - 0.01
+        );
+        expect(box.y).toBeGreaterThanOrEqual(
+          CREATOR_CAROUSEL_SAFE_AREA.y - 0.01
+        );
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          CREATOR_CAROUSEL_SAFE_AREA.x + CREATOR_CAROUSEL_SAFE_AREA.width + 0.01
+        );
+        expect(box.y + box.height).toBeLessThanOrEqual(
+          CREATOR_CAROUSEL_SAFE_AREA.y +
+            CREATOR_CAROUSEL_SAFE_AREA.height +
+            0.01
+        );
+      }
+    }
+
+    const kitRowsAfterCreate = await database!
+      .select()
+      .from(creatorKits)
+      .where(eq(creatorKits.workspaceId, created.workspaceId));
+    const versionRowsAfterCreate = await database!
+      .select()
+      .from(creatorKitVersions)
+      .where(eq(creatorKitVersions.kitId, created.id));
+    const slideRowsAfterCreate = await database!
+      .select()
+      .from(creatorKitSlides)
+      .where(eq(creatorKitSlides.versionId, version.id));
+    const repeat = await caller(owner).creator.createKit({
+      source: "calendar",
+      ideaId: idea.id,
+    });
+    expect(repeat).toEqual(created);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    expect(
+      await database!
+        .select()
+        .from(creatorKits)
+        .where(eq(creatorKits.workspaceId, created.workspaceId))
+    ).toEqual(kitRowsAfterCreate);
+    expect(
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.kitId, created.id))
+    ).toEqual(versionRowsAfterCreate);
+    expect(
+      await database!
+        .select()
+        .from(creatorKitSlides)
+        .where(eq(creatorKitSlides.versionId, version.id))
+    ).toEqual(slideRowsAfterCreate);
+    expect(
+      await caller(owner).creator.week({ weekStart: "2026-12-21" })
+    ).toEqual(beforePlan);
+    expect(await database!.select().from(creatorCalendarIdeas)).toEqual(
+      calendarBefore
+    );
+    expect(
+      (await caller(owner).creator.library({})).items.some(
+        kit => kit.id === created.id && kit.format === "carousel_kit"
+      )
+    ).toBe(true);
+
+    for (const account of [foreign, admin]) {
+      await expect(
+        caller(account).creator.kit({ kitId: created.id })
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(
+        caller(account).creator.newKitVersion({
+          kitId: created.id,
+          requestKey: randomUUID(),
+        })
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      await expect(
+        caller(account).creator.retryKitVersion({
+          kitId: created.id,
+          versionId: version.id,
+        })
+      ).rejects.toMatchObject({ code: "NOT_FOUND" });
+      expect(
+        (await caller(account).creator.library({})).items.some(
+          kit => kit.id === created.id
+        )
+      ).toBe(false);
+    }
+  });
+
+  it("keeps carousel alternatives transient, requests carousel-only alternatives, and persists only the chosen idea", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const beforeIdeas = await database!.select().from(creatorCalendarIdeas);
+    const beforeKits = await database!.select().from(creatorKits);
+    const choices = [
+      carouselAlternative(
+        "Dry a mug without rushing",
+        "Show a calm sequence for drying a handmade mug after washing."
+      ),
+      carouselAlternative(
+        "Make a shelf easier to use",
+        "Explain a simple way to leave room for mugs on a stable shelf."
+      ),
+      carouselAlternative(
+        "Keep a daily mug-care rhythm",
+        "Share a small repeatable habit for keeping an everyday mug ready."
+      ),
+    ];
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(JSON.stringify({ ideas: choices }));
+    const returned = await caller(owner).creator.alternatives({
+      direction: "Practical care tips",
+      format: "carousel_kit",
+    });
+    expect(returned).toEqual(choices);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    const alternativesRequest = provider.requestOpenAiStructuredText.mock
+      .calls[0]![0] as {
+      schema: {
+        properties: {
+          ideas: { items: { properties: { format: { enum: string[] } } } };
+        };
+      };
+    };
+    expect(
+      alternativesRequest.schema.properties.ideas.items.properties.format.enum
+    ).toEqual(["carousel_kit"]);
+    expect(await database!.select().from(creatorCalendarIdeas)).toEqual(
+      beforeIdeas
+    );
+    expect(await database!.select().from(creatorKits)).toEqual(beforeKits);
+
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      carouselOutput("chosen")
+    );
+    const chosen = await caller(owner).creator.createKit({
+      source: "alternative",
+      idea: returned[1]!,
+    });
+    expect(chosen).toMatchObject({
+      source: "alternative",
+      calendarIdeaId: null,
+      format: "carousel_kit",
+      title: choices[1]!.title,
+      latestVersion: { status: "ready", versionNumber: 1 },
+    });
+    expect(await database!.select().from(creatorKits)).toHaveLength(
+      beforeKits.length + 1
+    );
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorKits)
+          .where(eq(creatorKits.workspaceId, chosen.workspaceId))
+      )
+        .filter(
+          kit => kit.source === "alternative" && kit.format === "carousel_kit"
+        )
+        .map(kit => kit.title)
+    ).toEqual([choices[1]!.title]);
+    expect(await database!.select().from(creatorCalendarIdeas)).toEqual(
+      beforeIdeas
+    );
+    expect(
+      (await caller(owner).creator.library({})).items.filter(
+        kit => kit.id === chosen.id
+      )
+    ).toHaveLength(1);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves carousel slide history through failed versions, retries the saved snapshot, rejects invalid bounds, and enforces slide tuple keys", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const foreign = user(creatorOnlyOpenIds[2]!);
+    const calendarCarousel = (
+      await database!
+        .select()
+        .from(creatorKits)
+        .where(eq(creatorKits.format, "carousel_kit"))
+    ).find(kit => kit.userId === owner.id && kit.source === "calendar")!;
+    const initialVersion = (
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.kitId, calendarCarousel.id))
+    )[0]!;
+    const originalSlideRows = await database!
+      .select()
+      .from(creatorKitSlides)
+      .where(eq(creatorKitSlides.versionId, initialVersion.id))
+      .orderBy(asc(creatorKitSlides.slideNumber));
+    expect(originalSlideRows).toHaveLength(5);
+
+    const failedKey = randomUUID();
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockRejectedValueOnce(new Error("private carousel provider error"));
+    const failed = await caller(owner).creator.newKitVersion({
+      kitId: calendarCarousel.id,
+      requestKey: failedKey,
+    });
+    expect(failed.latestVersion).toMatchObject({
+      versionNumber: 2,
+      status: "retry_needed",
+      errorCode: "generation_unavailable",
+    });
+    expect(failed.latestReadyVersion).toMatchObject({ versionNumber: 1 });
+    expect(failed.versions[0]!.slides).toEqual([]);
+    expect(failed.versions[1]!.slides).toEqual(originalSlideRows);
+    expect(
+      await database!
+        .select()
+        .from(creatorKitSlides)
+        .where(eq(creatorKitSlides.versionId, failed.latestVersion!.id))
+    ).toEqual([]);
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorKitVersions)
+          .where(eq(creatorKitVersions.id, initialVersion.id))
+      )[0]
+    ).toEqual(initialVersion);
+    const providerCallsAfterFailure =
+      provider.requestOpenAiStructuredText.mock.calls.length;
+    expect(
+      await caller(owner).creator.newKitVersion({
+        kitId: calendarCarousel.id,
+        requestKey: failedKey,
+      })
+    ).toEqual(failed);
+    await expect(
+      caller(owner).creator.newKitVersion({
+        kitId: calendarCarousel.id,
+        requestKey: randomUUID(),
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(
+      providerCallsAfterFailure
+    );
+
+    const ownerWorkspace = (await caller(owner).workspaces.list()).find(
+      row => row.kind === "creator"
+    )!;
+    const [savedProfile] = await database!
+      .select()
+      .from(creatorProfiles)
+      .where(eq(creatorProfiles.workspaceId, ownerWorkspace.id));
+    await database!
+      .update(creatorProfiles)
+      .set({ niche: "a temporary changed niche" })
+      .where(eq(creatorProfiles.workspaceId, ownerWorkspace.id));
+    let retried!: Awaited<
+      ReturnType<ReturnType<typeof caller>["creator"]["retryKitVersion"]>
+    >;
+    try {
+      provider.requestOpenAiStructuredText
+        .mockReset()
+        .mockResolvedValueOnce(carouselOutput("retried"));
+      retried = await caller(owner).creator.retryKitVersion({
+        kitId: calendarCarousel.id,
+        versionId: failed.latestVersion!.id,
+      });
+      expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+      const retryRequest = provider.requestOpenAiStructuredText.mock
+        .calls[0]![0] as {
+        messages: Array<{ content: string }>;
+      };
+      expect(retryRequest.messages[1]!.content).toContain(
+        '"niche":"handmade ceramics"'
+      );
+    } finally {
+      await database!
+        .update(creatorProfiles)
+        .set({ niche: savedProfile!.niche })
+        .where(eq(creatorProfiles.workspaceId, ownerWorkspace.id));
+    }
+    expect(retried!.latestVersion).toMatchObject({
+      versionNumber: 2,
+      status: "ready",
+    });
+    expect(retried!.latestReadyVersion).toMatchObject({ versionNumber: 2 });
+    expect(retried!.versions[0]!.slides).toHaveLength(5);
+    expect(retried!.versions[1]!.slides).toEqual(originalSlideRows);
+    expect(retried!.versions[0]!.slides[0]!.headline).toContain("retried");
+    expect(
+      await database!
+        .select()
+        .from(creatorKitSlides)
+        .where(eq(creatorKitSlides.versionId, initialVersion.id))
+        .orderBy(asc(creatorKitSlides.slideNumber))
+    ).toEqual(originalSlideRows);
+
+    const foreignWorkspace = (await caller(foreign).workspaces.list()).find(
+      row => row.kind === "creator"
+    )!;
+    const otherKit = (
+      await database!
+        .select()
+        .from(creatorKits)
+        .where(eq(creatorKits.workspaceId, ownerWorkspace.id))
+    ).find(kit => kit.id !== calendarCarousel.id)!;
+    const readySlides = retried!.versions[0]!.slides;
+    const slideToClone = readySlides[0]!;
+    const invalidSlide = {
+      versionId: retried!.versions[0]!.id,
+      kitId: calendarCarousel.id,
+      workspaceId: foreignWorkspace.id,
+      slideNumber: 20,
+      role: slideToClone.role,
+      layout: slideToClone.layout,
+      eyebrow: slideToClone.eyebrow,
+      headline: slideToClone.headline,
+      body: slideToClone.body,
+      items: slideToClone.items,
+    };
+    await expect(
+      database!.insert(creatorKitSlides).values(invalidSlide)
+    ).rejects.toThrow();
+    await expect(
+      database!.insert(creatorKitSlides).values({
+        ...invalidSlide,
+        workspaceId: ownerWorkspace.id,
+        kitId: otherKit.id,
+      })
+    ).rejects.toThrow();
+    await expect(
+      database!.insert(creatorKitSlides).values({
+        ...invalidSlide,
+        workspaceId: ownerWorkspace.id,
+        slideNumber: slideToClone.slideNumber,
+      })
+    ).rejects.toThrow();
+
+    const overflow = JSON.parse(carouselOutput("overflow")) as {
+      slides: Array<{ body: string }>;
+    };
+    overflow.slides[3]!.body = "x\n".repeat(120);
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(JSON.stringify(overflow));
+    const overflowVersion = await caller(owner).creator.newKitVersion({
+      kitId: calendarCarousel.id,
+      requestKey: randomUUID(),
+    });
+    expect(overflowVersion.latestVersion).toMatchObject({
+      versionNumber: 3,
+      status: "retry_needed",
+      errorCode: "generation_unavailable",
+    });
+    expect(overflowVersion.latestReadyVersion).toMatchObject({
+      versionNumber: 2,
+    });
+    expect(overflowVersion.versions[0]!.slides).toEqual([]);
+    expect(overflowVersion.versions[1]!.slides).toEqual(
+      retried!.versions[0]!.slides
+    );
+    expect(
+      await database!
+        .select()
+        .from(creatorKitSlides)
+        .where(
+          eq(creatorKitSlides.versionId, overflowVersion.latestVersion!.id)
+        )
+    ).toEqual([]);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+  });
+
+  it("checks saved carousel preferences before provider spend and restores the owner's original preference", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const ownerWorkspace = (await caller(owner).workspaces.list()).find(
+      row => row.kind === "creator"
+    )!;
+    const calendarCarousel = (
+      await database!
+        .select()
+        .from(creatorKits)
+        .where(eq(creatorKits.format, "carousel_kit"))
+    ).find(kit => kit.userId === owner.id && kit.source === "calendar")!;
+    const [profile] = await database!
+      .select()
+      .from(creatorProfiles)
+      .where(eq(creatorProfiles.workspaceId, ownerWorkspace.id));
+    const beforeKits = await database!
+      .select()
+      .from(creatorKits)
+      .where(eq(creatorKits.workspaceId, ownerWorkspace.id));
+    const beforeVersions = await database!
+      .select()
+      .from(creatorKitVersions)
+      .where(eq(creatorKitVersions.workspaceId, ownerWorkspace.id));
+    const beforeSlides = await database!
+      .select()
+      .from(creatorKitSlides)
+      .where(eq(creatorKitSlides.workspaceId, ownerWorkspace.id));
+    await database!
+      .update(creatorProfiles)
+      .set({ preferredFormats: JSON.stringify(["short_video_kit"]) })
+      .where(eq(creatorProfiles.workspaceId, ownerWorkspace.id));
+    try {
+      provider.requestOpenAiStructuredText.mockReset();
+      await expect(
+        caller(owner).creator.alternatives({ format: "carousel_kit" })
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      await expect(
+        caller(owner).creator.createKit({
+          source: "calendar",
+          ideaId: calendarCarousel.calendarIdeaId!,
+        })
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      await expect(
+        caller(owner).creator.newKitVersion({
+          kitId: calendarCarousel.id,
+          requestKey: randomUUID(),
+        })
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+      expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+      expect(
+        await database!
+          .select()
+          .from(creatorKits)
+          .where(eq(creatorKits.workspaceId, ownerWorkspace.id))
+      ).toEqual(beforeKits);
+      expect(
+        await database!
+          .select()
+          .from(creatorKitVersions)
+          .where(eq(creatorKitVersions.workspaceId, ownerWorkspace.id))
+      ).toEqual(beforeVersions);
+      expect(
+        await database!
+          .select()
+          .from(creatorKitSlides)
+          .where(eq(creatorKitSlides.workspaceId, ownerWorkspace.id))
+      ).toEqual(beforeSlides);
+    } finally {
+      await database!
+        .update(creatorProfiles)
+        .set({ preferredFormats: profile!.preferredFormats })
+        .where(eq(creatorProfiles.workspaceId, ownerWorkspace.id));
+    }
+  });
+
+  it("fences late carousel workers after explicit retry without overwriting or duplicating saved slides", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const source = {
+      source: "alternative" as const,
+      idea: carouselAlternative(
+        "A calm mug drying routine",
+        "Show how to let a handmade mug dry in a calm, repeatable sequence."
+      ),
+    };
+    let releaseOld!: (value: string) => void;
+    provider.requestOpenAiStructuredText.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          releaseOld = resolve;
+        })
+    );
+    const oldRequest = caller(owner).creator.createKit(source);
+    await vi.waitFor(() =>
+      expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1)
+    );
+    const pending = await caller(owner).creator.createKit(source);
+    expect(pending.latestVersion).toMatchObject({
+      status: "generating",
+      versionNumber: 1,
+    });
+    await database!
+      .update(creatorKitVersions)
+      .set({ leaseExpiresAt: new Date(Date.now() - 60_000) })
+      .where(eq(creatorKitVersions.id, pending.latestVersion!.id));
+    expect(await caller(owner).creator.createKit(source)).toMatchObject({
+      id: pending.id,
+      latestVersion: { status: "generating", versionNumber: 1 },
+    });
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(carouselOutput("new fenced worker"));
+    const retry = await caller(owner).creator.retryKitVersion({
+      kitId: pending.id,
+      versionId: pending.latestVersion!.id,
+    });
+    expect(retry.latestVersion).toMatchObject({
+      status: "ready",
+      versionNumber: 1,
+    });
+    expect(retry.versions[0]!.slides).toHaveLength(5);
+    expect(retry.versions[0]!.slides[0]!.headline).toContain(
+      "new fenced worker"
+    );
+    const savedVersion = (
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.id, pending.latestVersion!.id))
+    )[0]!;
+    const savedSlides = await database!
+      .select()
+      .from(creatorKitSlides)
+      .where(eq(creatorKitSlides.versionId, pending.latestVersion!.id))
+      .orderBy(asc(creatorKitSlides.slideNumber));
+    expect(savedSlides).toHaveLength(5);
+
+    releaseOld(carouselOutput("obsolete worker"));
+    expect(await oldRequest).toEqual(retry);
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorKitVersions)
+          .where(eq(creatorKitVersions.id, pending.latestVersion!.id))
+      )[0]
+    ).toEqual(savedVersion);
+    expect(
+      await database!
+        .select()
+        .from(creatorKitSlides)
+        .where(eq(creatorKitSlides.versionId, pending.latestVersion!.id))
+        .orderBy(asc(creatorKitSlides.slideNumber))
+    ).toEqual(savedSlides);
+    expect(
+      await caller(owner).creator.retryKitVersion({
+        kitId: pending.id,
+        versionId: pending.latestVersion!.id,
+      })
+    ).toEqual(retry);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
   });
 
   it("preserves every seeded Business row through Creator setup, kit generation, version failures, and retry", async () => {

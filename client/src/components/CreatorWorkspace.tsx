@@ -252,16 +252,44 @@ function CreatorKitAction({ ideaId }: { ideaId: number }) {
   );
 }
 
-function MakeSomethingDifferent() {
+type CreatorKitFormat = "short_video_kit" | "carousel_kit";
+type CreatorAlternative = {
+  title: string;
+  objective: string;
+  format: CreatorKitFormat;
+  brief: string;
+};
+
+function MakeSomethingDifferent({
+  preferredFormats,
+}: {
+  preferredFormats: CreatorKitFormat[];
+}) {
   const [, setLocation] = useLocation();
   const [open, setOpen] = useState(false);
   const [direction, setDirection] = useState("");
-  const [alternatives, setAlternatives] = useState<Array<{
-    title: string;
-    objective: string;
-    format: "short_video_kit";
-    brief: string;
-  }> | null>(null);
+  const supportedFormats = ["short_video_kit", "carousel_kit"].filter(
+    (format): format is CreatorKitFormat =>
+      preferredFormats.includes(format as CreatorKitFormat)
+  );
+  const defaultFormat: CreatorKitFormat = supportedFormats.includes(
+    "short_video_kit"
+  )
+    ? "short_video_kit"
+    : (supportedFormats[0] ?? "short_video_kit");
+  const [selectedFormat, setSelectedFormat] =
+    useState<CreatorKitFormat>(defaultFormat);
+  const activeFormat = supportedFormats.includes(selectedFormat)
+    ? selectedFormat
+    : defaultFormat;
+  const [alternatives, setAlternatives] = useState<CreatorAlternative[] | null>(
+    null
+  );
+  const [alternativesFormat, setAlternativesFormat] =
+    useState<CreatorKitFormat | null>(null);
+  const alternativesRequestId = useRef(0);
+  const activeFormatRef = useRef(activeFormat);
+  activeFormatRef.current = activeFormat;
   const alternativesRequest = trpc.creator.alternatives.useMutation({
     onError: error =>
       toast.error(`Different ideas could not be prepared: ${error.message}`),
@@ -269,6 +297,13 @@ function MakeSomethingDifferent() {
   const createKit = trpc.creator.createKit.useMutation({
     onError: error => toast.error(`Kit could not be created: ${error.message}`),
   });
+  useEffect(() => {
+    if (selectedFormat !== activeFormat) {
+      setSelectedFormat(defaultFormat);
+      setAlternatives(null);
+      setAlternativesFormat(null);
+    }
+  }, [activeFormat, defaultFormat, selectedFormat]);
   if (!open)
     return (
       <Button type="button" variant="outline" onClick={() => setOpen(true)}>
@@ -276,22 +311,39 @@ function MakeSomethingDifferent() {
       </Button>
     );
   const generateChoices = async () => {
+    if (!supportedFormats.includes(activeFormat)) return;
+    const requestId = ++alternativesRequestId.current;
+    const requestedFormat = activeFormat;
     setAlternatives(null);
+    setAlternativesFormat(null);
     try {
       const result = await alternativesRequest.mutateAsync({
+        format: requestedFormat,
         ...(direction.trim() ? { direction: direction.trim() } : {}),
       });
-      setAlternatives(result.slice(0, 3));
+      if (
+        requestId !== alternativesRequestId.current ||
+        activeFormatRef.current !== requestedFormat
+      ) {
+        return;
+      }
+      setAlternatives(
+        result
+          .filter((idea: CreatorAlternative) => idea.format === requestedFormat)
+          .slice(0, 3)
+      );
+      setAlternativesFormat(requestedFormat);
     } catch {
       /* Mutation error is shown via toast; retry remains available. */
     }
   };
-  const selectIdea = async (idea: {
-    title: string;
-    objective: string;
-    format: "short_video_kit";
-    brief: string;
-  }) => {
+  const selectIdea = async (idea: CreatorAlternative) => {
+    if (
+      alternativesRequest.isPending ||
+      createKit.isPending ||
+      idea.format !== activeFormatRef.current
+    )
+      return;
     try {
       const kit = await createKit.mutateAsync({ source: "alternative", idea });
       setLocation(`/creator/kit/${kit.id}`);
@@ -305,9 +357,8 @@ function MakeSomethingDifferent() {
         <div>
           <h3 className="font-serif text-xl">Make Something Different</h3>
           <p className="mt-1 max-w-2xl text-sm leading-6 text-[#68778D]">
-            Ask for three profile-based short-video ideas, then choose one
-            before its kit is made. These choices won’t replace or add to your
-            Calendar.
+            Ask for three profile-based ideas in a format you chose, then open
+            one as a kit. These choices won’t replace or add to your Calendar.
           </p>
         </div>
         <Button
@@ -319,6 +370,44 @@ function MakeSomethingDifferent() {
           Close
         </Button>
       </div>
+      <fieldset
+        className="mt-4"
+        disabled={alternativesRequest.isPending || createKit.isPending}
+      >
+        <legend className="text-sm font-semibold text-[#293951]">
+          Choose a supported format
+        </legend>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {supportedFormats.map(format => (
+            <button
+              key={format}
+              type="button"
+              aria-pressed={activeFormat === format}
+              onClick={() => {
+                if (activeFormat !== format) {
+                  alternativesRequestId.current += 1;
+                  setSelectedFormat(format);
+                  setAlternatives(null);
+                  setAlternativesFormat(null);
+                }
+              }}
+              className={cn(
+                "rounded-full border px-3 py-2 text-sm font-medium transition",
+                activeFormat === format
+                  ? "border-[#3B82F6] bg-[#DBEAFE] text-[#173B79]"
+                  : "border-[#D8E1EE] bg-white text-[#596579] hover:border-[#93B4E8]"
+              )}
+            >
+              {format === "short_video_kit" ? "Short video" : "Carousel"}
+            </button>
+          ))}
+          {!supportedFormats.length && (
+            <p className="text-sm text-[#718097]">
+              Choose a supported content format in your Creator profile first.
+            </p>
+          )}
+        </div>
+      </fieldset>
       <label className="mt-4 grid gap-2 text-sm font-semibold text-[#293951]">
         Direction (optional)
         <Input
@@ -331,7 +420,11 @@ function MakeSomethingDifferent() {
       <Button
         type="button"
         className="mt-3 bg-[#173B79]"
-        disabled={alternativesRequest.isPending || createKit.isPending}
+        disabled={
+          !supportedFormats.includes(activeFormat) ||
+          alternativesRequest.isPending ||
+          createKit.isPending
+        }
         onClick={() => void generateChoices()}
       >
         {alternativesRequest.isPending ? (
@@ -339,11 +432,11 @@ function MakeSomethingDifferent() {
         ) : (
           <Sparkles className="h-4 w-4" />
         )}
-        {alternatives?.length
+        {alternativesFormat === activeFormat && alternatives?.length
           ? "Generate three new choices"
           : "Show me three ideas"}
       </Button>
-      {alternatives && (
+      {alternativesFormat === activeFormat && alternatives && (
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {alternatives.map((idea, index) => (
             <article
@@ -351,7 +444,8 @@ function MakeSomethingDifferent() {
               className="rounded-xl border border-[#D8E1EE] bg-[#F8FAFD] p-3"
             >
               <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
-                SHORT-VIDEO IDEA {index + 1}
+                {idea.format === "short_video_kit" ? "SHORT-VIDEO" : "CAROUSEL"}{" "}
+                IDEA {index + 1}
               </p>
               <h4 className="mt-2 font-semibold leading-5">{idea.title}</h4>
               <p className="mt-2 text-xs font-medium text-[#52627A]">
@@ -364,7 +458,7 @@ function MakeSomethingDifferent() {
                 type="button"
                 size="sm"
                 className="mt-3 bg-[#173B79]"
-                disabled={createKit.isPending}
+                disabled={createKit.isPending || alternativesRequest.isPending}
                 onClick={() => void selectIdea(idea)}
               >
                 {createKit.isPending ? (
@@ -1225,10 +1319,7 @@ function CreatorPlan({
                             {idea.format === "short_video_kit" ? (
                               <CreatorKitAction ideaId={idea.id} />
                             ) : (
-                              <p className="mt-3 text-xs font-medium leading-5 text-[#718097]">
-                                Carousel idea · kit creation is planned for a
-                                later phase.
-                              </p>
+                              <CreatorKitAction ideaId={idea.id} />
                             )}
                           </div>
                         ))}
@@ -1462,14 +1553,7 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
                       <p className="mt-2 text-sm leading-6 text-[#68778D]">
                         {idea.brief}
                       </p>
-                      {idea.format === "short_video_kit" ? (
-                        <CreatorKitAction ideaId={idea.id} />
-                      ) : (
-                        <p className="mt-3 text-xs font-medium leading-5 text-[#718097]">
-                          Carousel idea · kit creation is planned for a later
-                          phase.
-                        </p>
-                      )}
+                      <CreatorKitAction ideaId={idea.id} />
                     </article>
                   ))}
                 </div>
@@ -1496,7 +1580,9 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
                 </div>
               )}
               <div className="mt-4">
-                <MakeSomethingDifferent />
+                <MakeSomethingDifferent
+                  preferredFormats={profile.data.preferredFormats ?? []}
+                />
               </div>
             </section>
             <section className="mt-7">
@@ -1519,7 +1605,9 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
               <CircleUserRound className="hidden h-9 w-9 text-[#2563EB] sm:block" />
             </div>
             <div className="mt-5">
-              <MakeSomethingDifferent />
+              <MakeSomethingDifferent
+                preferredFormats={profile.data.preferredFormats ?? []}
+              />
             </div>
             <div className="mt-5">
               <CreatorPlan weekStart={weekStart} onWeekChange={setWeekStart} />

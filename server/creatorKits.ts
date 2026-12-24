@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { TRPCError } from "@trpc/server";
-import { and, desc, eq, gt, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt } from "drizzle-orm";
 import {
   creatorCalendarIdeas,
   creatorKits,
   creatorKitVersions,
+  creatorKitSlides,
   creatorProfiles,
+  type CreatorFormat,
   type CreatorKitVersion,
 } from "../drizzle/schema";
 import { getDb } from "./db";
@@ -17,6 +19,12 @@ import {
   type CreatorKitIdea,
   type CreatorKitOutput,
 } from "./creatorKitAi";
+import { generateCreatorCarouselKit } from "./creatorCarouselAi";
+import {
+  carouselOutputSchema,
+  renderCreatorCarouselSlide,
+  type CreatorCarouselOutput,
+} from "../shared/creatorCarousel";
 
 export type CreatorKitSource =
   | { source: "calendar"; ideaId: number }
@@ -125,10 +133,29 @@ export async function getCreatorKit(userId: number, kitId: number) {
       )
     )
     .orderBy(desc(creatorKitVersions.versionNumber));
+  const slides = versions.length
+    ? await database
+        .select()
+        .from(creatorKitSlides)
+        .where(
+          and(
+            eq(creatorKitSlides.workspaceId, workspaceId),
+            eq(creatorKitSlides.kitId, kitId),
+            inArray(
+              creatorKitSlides.versionId,
+              versions.map(version => version.id)
+            )
+          )
+        )
+        .orderBy(asc(creatorKitSlides.slideNumber))
+    : [];
   return {
     ...kit,
     ...latestVersions(versions),
-    versions: versions.map(publicVersion),
+    versions: versions.map(version => ({
+      ...publicVersion(version),
+      slides: slides.filter(slide => slide.versionId === version.id),
+    })),
   };
 }
 
@@ -184,16 +211,31 @@ export async function listCreatorKits(
 
 export async function getCreatorAlternatives(
   userId: number,
-  direction?: string
+  direction?: string,
+  format: CreatorFormat = "short_video_kit"
 ) {
   const { aiProfile } = await context(userId);
+  assertPreferredFormat(aiProfile, format);
   try {
-    return await generateCreatorAlternatives(aiProfile, direction);
+    return await generateCreatorAlternatives(aiProfile, direction, format);
   } catch {
     throw new TRPCError({
       code: "INTERNAL_SERVER_ERROR",
       message:
         "Alternative ideas are unavailable right now. Your Calendar has not changed; try again when you choose.",
+    });
+  }
+}
+
+function assertPreferredFormat(
+  profile: CreatorPlanContext,
+  format: CreatorFormat
+) {
+  if (!profile.preferredFormats.includes(format)) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message:
+        "Choose a format from your saved Creator preferences. Your Calendar has not changed.",
     });
   }
 }
@@ -219,18 +261,16 @@ async function reserveVersion(
   idea: CreatorKitIdea
 ): Promise<Claim> {
   const token = randomUUID();
-  const result = await transaction
-    .insert(creatorKitVersions)
-    .values({
-      kitId,
-      workspaceId: ctx.workspaceId,
-      versionNumber,
-      requestKey,
-      profileSnapshot: JSON.stringify(ctx.aiProfile),
-      generationToken: token,
-      leaseExpiresAt: new Date(Date.now() + leaseMs),
-      status: "generating",
-    });
+  const result = await transaction.insert(creatorKitVersions).values({
+    kitId,
+    workspaceId: ctx.workspaceId,
+    versionNumber,
+    requestKey,
+    profileSnapshot: JSON.stringify(ctx.aiProfile),
+    generationToken: token,
+    leaseExpiresAt: new Date(Date.now() + leaseMs),
+    status: "generating",
+  });
   return {
     kitId,
     versionId: Number(result[0].insertId),
@@ -242,41 +282,79 @@ async function reserveVersion(
 
 async function finishGeneration(ctx: KitContext, claim: Claim) {
   let output: CreatorKitOutput | undefined;
+  let carousel: CreatorCarouselOutput | undefined;
   try {
-    output = await generateCreatorShortVideoKit(claim.profile, claim.idea);
+    if (claim.idea.format === "carousel_kit") {
+      carousel = carouselOutputSchema.parse(
+        await generateCreatorCarouselKit(claim.profile, claim.idea)
+      );
+      carousel.slides.forEach((slide, index) =>
+        renderCreatorCarouselSlide(
+          slide,
+          carousel!.designSystem,
+          index,
+          carousel!.slides.length,
+          "v1"
+        )
+      );
+    } else {
+      output = await generateCreatorShortVideoKit(claim.profile, claim.idea);
+    }
   } catch {
+    carousel = undefined;
     /* Provider errors are deliberately sanitized; no automatic retry or fallback output. */
   }
-  await ctx.database
-    .update(creatorKitVersions)
-    .set(
-      output
-        ? {
-            ...output,
-            status: "ready",
-            errorCode: null,
-            generationToken: null,
-            leaseExpiresAt: null,
-            updatedAt: new Date(),
-          }
-        : {
-            status: "retry_needed",
-            errorCode: "generation_unavailable",
-            generationToken: null,
-            leaseExpiresAt: null,
-            updatedAt: new Date(),
-          }
-    )
-    .where(
-      and(
-        eq(creatorKitVersions.id, claim.versionId),
-        eq(creatorKitVersions.kitId, claim.kitId),
-        eq(creatorKitVersions.workspaceId, ctx.workspaceId),
-        eq(creatorKitVersions.status, "generating"),
-        eq(creatorKitVersions.generationToken, claim.token),
-        gt(creatorKitVersions.leaseExpiresAt, new Date())
+  // The status/lease fence and complete slide set commit atomically. A stale
+  // provider response cannot insert slides, overwrite a retry, or erase history.
+  await ctx.database.transaction(async transaction => {
+    const [completed] = await transaction
+      .update(creatorKitVersions)
+      .set(
+        output || carousel
+          ? {
+              ...(carousel
+                ? {
+                    caption: carousel.caption,
+                    designSystem: carousel.designSystem,
+                    rendererVersion: "v1",
+                  }
+                : output),
+              status: "ready",
+              errorCode: null,
+              generationToken: null,
+              leaseExpiresAt: null,
+              updatedAt: new Date(),
+            }
+          : {
+              status: "retry_needed",
+              errorCode: "generation_unavailable",
+              generationToken: null,
+              leaseExpiresAt: null,
+              updatedAt: new Date(),
+            }
       )
-    );
+      .where(
+        and(
+          eq(creatorKitVersions.id, claim.versionId),
+          eq(creatorKitVersions.kitId, claim.kitId),
+          eq(creatorKitVersions.workspaceId, ctx.workspaceId),
+          eq(creatorKitVersions.status, "generating"),
+          eq(creatorKitVersions.generationToken, claim.token),
+          gt(creatorKitVersions.leaseExpiresAt, new Date())
+        )
+      );
+    if (completed.affectedRows && carousel) {
+      await transaction.insert(creatorKitSlides).values(
+        carousel.slides.map((slide, index) => ({
+          versionId: claim.versionId,
+          kitId: claim.kitId,
+          workspaceId: ctx.workspaceId,
+          slideNumber: index + 1,
+          ...slide,
+        }))
+      );
+    }
+  });
 }
 
 export async function createCreatorKit(
@@ -298,22 +376,17 @@ export async function createCreatorKit(
       )
       .limit(1);
     if (!ownedIdea) throw notFound();
-    if (ownedIdea.format !== "short_video_kit")
-      throw new TRPCError({
-        code: "PRECONDITION_FAILED",
-        message:
-          "Carousel kits are a later phase. This idea has not been changed.",
-      });
     idea = {
       title: ownedIdea.title,
       objective: ownedIdea.objective || "Develop this Creator idea",
-      format: "short_video_kit",
+      format: ownedIdea.format,
       brief: ownedIdea.brief,
     };
     calendarIdeaId = ownedIdea.id;
   } else {
     idea = source.idea;
   }
+  assertPreferredFormat(ctx.aiProfile, idea.format);
   const sourceKey =
     calendarIdeaId !== null
       ? `calendar:${calendarIdeaId}`
@@ -337,16 +410,14 @@ export async function createCreatorKit(
       )
       .limit(1);
     if (existing) return { kitId: existing.id, claim: null };
-    const inserted = await transaction
-      .insert(creatorKits)
-      .values({
-        workspaceId: ctx.workspaceId,
-        userId,
-        source: source.source,
-        sourceKey,
-        calendarIdeaId,
-        ...idea,
-      });
+    const inserted = await transaction.insert(creatorKits).values({
+      workspaceId: ctx.workspaceId,
+      userId,
+      source: source.source,
+      sourceKey,
+      calendarIdeaId,
+      ...idea,
+    });
     const kitId = Number(inserted[0].insertId);
     const claim = await reserveVersion(
       transaction,
@@ -397,6 +468,7 @@ export async function createCreatorKitVersion(
         throw conflict("This request belongs to another Creator kit.");
       return null;
     }
+    assertPreferredFormat(ctx.aiProfile, kit.format);
     const [latest] = await transaction
       .select()
       .from(creatorKitVersions)

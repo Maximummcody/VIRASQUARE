@@ -29,7 +29,7 @@ The managed database is shared by Preview and production, so no managed writes o
 
 ## Future extension points (not implemented)
 
-Creator profile/onboarding and planned Calendar slots are implemented in Group 2; short-video text kits and retained versions are implemented in Group 3. Remaining extensions are a persistent Idea Bank; carousel graphics via reusable rendering infrastructure; manual publication records tied to exact versions; Audience Signals with raw-text preservation and deletion policy. Direct Creator publishing requires a separate later approval and finished platform-eligible media, never a script alone.
+Creator profile/onboarding and planned Calendar slots are implemented in Group 2; short-video text kits and retained versions are implemented in Group 3. Group 4 now implements Creator-only carousel kits and saved slide previews/exports. Remaining extensions are a persistent Idea Bank; manual publication records tied to exact versions; Audience Signals with raw-text preservation and deletion policy. Direct Creator publishing requires a separate later approval and finished platform-eligible media, never a script or carousel design alone.
 
 ## Visual and runtime preservation
 
@@ -51,6 +51,8 @@ Group 2 requires both additive migrations 0018 (workspace identity/backfill) and
 
 ## Group 3: short-video kits, transient alternatives, and Creator Library
 
+This section records the Group 3 baseline. Group 4 below extends its supported kit formats, alternative format choice, and Creator-only preview/export capability; all other boundaries remain intact.
+
 Keep the approved Group 2 plan and `creator_calendar_ideas` immutable as a source of planned work. A Creator can request a kit only from an owned idea with format `short_video_kit`; carousel items remain planned ideas and receive no placeholder or mislabeled kit. “Make Something Different” makes one bounded profile-only idea request for three short-video alternatives and returns them to the caller for selection. The choices are not persisted to an Idea Bank or Calendar. Only after explicit selection does the API persist a Creator kit source snapshot and request its first kit version.
 
 Add workspace-owned `creator_kits` records with immutable source type/key, optional Calendar idea FK, and a snapshot of the chosen idea title, objective, format and brief. The unique workspace/source key makes a planned idea or selected alternative idempotent. Add `creator_kit_versions` owned by both the kit and workspace, unique by kit/version number and by workspace/request key. A version stores the validated hook, script, filming guidance and caption as an immutable output. There are no video/media asset, publish, schedule, platform account, or publication columns.
@@ -62,3 +64,15 @@ Creator alternative and kit endpoints always derive owner identity from authenti
 Add a Creator-only Library route to the Creator shell. It lists the owner’s kits, latest ready version and prior versions, and distinguishes generating/retry-needed state. Business `content_items`, Business Library, visual and social/publishing services remain unchanged. No kit deletion/archiving, editing, export, Idea Bank, Audience Signals or carousel-graphic system is introduced.
 
 Migration 0020 is additive. Verify 0000–0020 replay only in an empty isolated MySQL-compatible DB, seed Business rows before workspace backfill, and compare all relevant Business/profile/library/product/media/visual/social rows before and after Creator kit activity. Mock only the external text provider; run real tRPC callers and persistence against the isolated DB. Keep the feature branch separate from auto-publishing `main`; do not apply managed DDL, merge, checkpoint or deploy.
+
+## Group 4: Creator carousel kits and platform-tolerant slide renderer
+
+Keep the `creator_kits`/`creator_kit_versions` owner boundary introduced in Group 3. Extend only Creator kit format values and add normalized immutable slide rows to a version. Each slide belongs to the same `(versionId, kitId, workspaceId)` tuple through a composite FK; order is unique within a version. Store a bounded role, layout, short eyebrow, headline, body, and up to four concise list items. The version stores caption, selected design system, and renderer version. Short-video output columns remain intact; Business content/visual rows are never reused.
+
+Use one structured AI response for the selected Creator profile + idea: a 5–8-slide sequence, exact slide copy, caption and one of a small allowlisted design systems (editorial explainer, action path, checklist, comparison, myth/fact, story arc). Validate language, lengths, count, distinct roles/layout variation, and no unsupported research claims before persistence. The model supplies content only; it does not render pixels or select image assets. No external research, image/video generation, or publication call occurs.
+
+Render each version as independent SVG vectors at 1080×1350 with an immutable renderer version (v1); deterministic line wrapping and fit checks fail closed when anything exceeds the protected content region. The safe region is x=108..972 (10% side margins), y=183..1167 (13.5% top/bottom clear space rounded inward); all text, diagrams and focal graphics remain within it. Only decorative background shapes may bleed. PNG export rasterizes each SVG at native size in the user's browser; download all packages each same-sequence PNG as a ZIP. No generated text raster, arbitrary crop, or changed aspect-ratio crop. Old version rendering uses its saved system and renderer version.
+
+Creator Library previews and version history query the saved immutable slide rows. New explicit versions preserve previous ready versions; retry regenerates the same version from its saved Creator profile/idea snapshot. Every route enforces authenticated user and Creator workspace ownership (including ZIP and direct kit routes); application admin role does not grant access. Alternative carousel choices are transient until explicitly selected; Calendar ideas are never rewritten.
+
+Migration 0021 is additive and follows 0020. Replay 0000–0021 only in an empty isolated MySQL-compatible DB with seeded legacy Business records. Verify FK pairings, unique order/idempotency and exact Business row preservation before/after carousel generation/export. Mock external structured text only; test real tRPC/persistence. No shared/live DDL, main merge, checkpoint or deployment.

@@ -3,18 +3,26 @@ import fs from "fs";
 import { type Server } from "http";
 import { nanoid } from "nanoid";
 import path from "path";
-import { createServer as createViteServer } from "vite";
+import { createServer as createViteServer, type InlineConfig } from "vite";
 import viteConfig from "../../vite.config";
 
-export async function setupVite(app: Express, server: Server) {
+export async function setupVite(
+  app: Express,
+  server: Server,
+  testConfig: Pick<InlineConfig, "optimizeDeps"> = {}
+) {
+  const appPort = Number(process.env.PORT) || 3000;
+  const isManusPreview = Boolean(process.env.MANUS_PROJECT_ID);
   const serverOptions = {
     middlewareMode: true,
-    hmr: { server },
+    port: appPort,
+    hmr: { server, ...(isManusPreview ? { clientPort: 443 } : {}) },
     allowedHosts: true as const,
   };
 
   const vite = await createViteServer({
     ...viteConfig,
+    optimizeDeps: { ...viteConfig.optimizeDeps, ...testConfig.optimizeDeps },
     configFile: false,
     server: serverOptions,
     appType: "custom",
@@ -45,6 +53,7 @@ export async function setupVite(app: Express, server: Server) {
       next(e);
     }
   });
+  return vite;
 }
 
 export function serveStatic(app: Express) {

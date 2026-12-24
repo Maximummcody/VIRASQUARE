@@ -22,6 +22,7 @@ import { useLocation } from "wouter";
 import { toast } from "sonner";
 import { ViraSquareLogo } from "@/components/ViraSquareLogo";
 import { HeaderWorkspaceSwitcher } from "@/components/WorkspaceSelector";
+import { CreatorKits } from "@/components/CreatorKits";
 import type {
   creatorFormatValues,
   creatorShowUpModeValues,
@@ -216,6 +217,173 @@ function Field({
       <Label className="text-sm font-semibold text-[#293951]">{label}</Label>
       {children}
     </div>
+  );
+}
+
+function CreatorKitAction({ ideaId }: { ideaId: number }) {
+  const [, setLocation] = useLocation();
+  const createKit = trpc.creator.createKit.useMutation({
+    onError: error => toast.error(`Kit could not be opened: ${error.message}`),
+  });
+  const openKit = async () => {
+    try {
+      const kit = await createKit.mutateAsync({ source: "calendar", ideaId });
+      setLocation(`/creator/kit/${kit.id}`);
+    } catch {
+      /* Mutation error is shown via toast. */
+    }
+  };
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      className="mt-3"
+      disabled={createKit.isPending}
+      onClick={() => void openKit()}
+    >
+      {createKit.isPending ? (
+        <Loader2 className="h-4 w-4 animate-spin" />
+      ) : (
+        <Sparkles className="h-4 w-4" />
+      )}
+      Create / open kit
+    </Button>
+  );
+}
+
+function MakeSomethingDifferent() {
+  const [, setLocation] = useLocation();
+  const [open, setOpen] = useState(false);
+  const [direction, setDirection] = useState("");
+  const [alternatives, setAlternatives] = useState<Array<{
+    title: string;
+    objective: string;
+    format: "short_video_kit";
+    brief: string;
+  }> | null>(null);
+  const alternativesRequest = trpc.creator.alternatives.useMutation({
+    onError: error =>
+      toast.error(`Different ideas could not be prepared: ${error.message}`),
+  });
+  const createKit = trpc.creator.createKit.useMutation({
+    onError: error => toast.error(`Kit could not be created: ${error.message}`),
+  });
+  if (!open)
+    return (
+      <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+        <Sparkles className="h-4 w-4" /> Make Something Different
+      </Button>
+    );
+  const generateChoices = async () => {
+    setAlternatives(null);
+    try {
+      const result = await alternativesRequest.mutateAsync({
+        ...(direction.trim() ? { direction: direction.trim() } : {}),
+      });
+      setAlternatives(result.slice(0, 3));
+    } catch {
+      /* Mutation error is shown via toast; retry remains available. */
+    }
+  };
+  const selectIdea = async (idea: {
+    title: string;
+    objective: string;
+    format: "short_video_kit";
+    brief: string;
+  }) => {
+    try {
+      const kit = await createKit.mutateAsync({ source: "alternative", idea });
+      setLocation(`/creator/kit/${kit.id}`);
+    } catch {
+      /* Mutation error is shown via toast. */
+    }
+  };
+  return (
+    <section className="rounded-xl border border-[#C7D8EF] bg-white p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-serif text-xl">Make Something Different</h3>
+          <p className="mt-1 max-w-2xl text-sm leading-6 text-[#68778D]">
+            Ask for three profile-based short-video ideas, then choose one
+            before its kit is made. These choices won’t replace or add to your
+            Calendar.
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => setOpen(false)}
+        >
+          Close
+        </Button>
+      </div>
+      <label className="mt-4 grid gap-2 text-sm font-semibold text-[#293951]">
+        Direction (optional)
+        <Input
+          value={direction}
+          onChange={event => setDirection(event.target.value)}
+          maxLength={1000}
+          placeholder="e.g. A practical tip for beginners"
+        />
+      </label>
+      <Button
+        type="button"
+        className="mt-3 bg-[#173B79]"
+        disabled={alternativesRequest.isPending || createKit.isPending}
+        onClick={() => void generateChoices()}
+      >
+        {alternativesRequest.isPending ? (
+          <Loader2 className="h-4 w-4 animate-spin" />
+        ) : (
+          <Sparkles className="h-4 w-4" />
+        )}
+        {alternatives?.length
+          ? "Generate three new choices"
+          : "Show me three ideas"}
+      </Button>
+      {alternatives && (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {alternatives.map((idea, index) => (
+            <article
+              key={`${index}-${idea.title}`}
+              className="rounded-xl border border-[#D8E1EE] bg-[#F8FAFD] p-3"
+            >
+              <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
+                SHORT-VIDEO IDEA {index + 1}
+              </p>
+              <h4 className="mt-2 font-semibold leading-5">{idea.title}</h4>
+              <p className="mt-2 text-xs font-medium text-[#52627A]">
+                {idea.objective}
+              </p>
+              <p className="mt-2 text-xs leading-5 text-[#68778D]">
+                {idea.brief}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                className="mt-3 bg-[#173B79]"
+                disabled={createKit.isPending}
+                onClick={() => void selectIdea(idea)}
+              >
+                {createKit.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4" />
+                )}
+                Choose &amp; create kit
+              </Button>
+            </article>
+          ))}
+          {!alternatives.length && (
+            <p className="text-sm text-[#718097]">
+              No alternatives came back. Try again.
+            </p>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -1054,6 +1222,14 @@ function CreatorPlan({
                             <p className="mt-2 text-xs leading-5 text-[#52627A]">
                               {idea.brief}
                             </p>
+                            {idea.format === "short_video_kit" ? (
+                              <CreatorKitAction ideaId={idea.id} />
+                            ) : (
+                              <p className="mt-3 text-xs font-medium leading-5 text-[#718097]">
+                                Carousel idea · kit creation is planned for a
+                                later phase.
+                              </p>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -1149,6 +1325,9 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
   const todayIdeas = (ideas.data?.ideas ?? []).filter(
     idea => idea.creationDate === today
   );
+  const isLibrary = location === "/creator/library";
+  const detailMatch = location.match(/^\/creator\/kit\/(\d+)\/?$/);
+  const detailKitId = detailMatch ? Number(detailMatch[1]) : undefined;
   const isCalendar = calendar || location === "/creator/calendar";
   return (
     <main className="min-h-screen bg-[#F4F7FC] pb-10 text-[#15243B]">
@@ -1163,14 +1342,14 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
           <div className="flex items-center gap-2">
             <nav
               aria-label="Creator navigation"
-              className="flex items-center gap-1"
+              className="flex flex-wrap items-center gap-1"
             >
               <button
                 type="button"
                 onClick={() => setLocation("/creator")}
                 className={cn(
                   "flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold",
-                  !isCalendar
+                  !isCalendar && !isLibrary && detailKitId === undefined
                     ? "bg-[#173B79] text-white"
                     : "text-[#52627A] hover:bg-[#F1F5FA]"
                 )}
@@ -1191,11 +1370,26 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
                 <CalendarDays className="h-4 w-4" />
                 Calendar
               </button>
+              <button
+                type="button"
+                onClick={() => setLocation("/creator/library")}
+                className={cn(
+                  "flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold",
+                  isLibrary || detailKitId !== undefined
+                    ? "bg-[#173B79] text-white"
+                    : "text-[#52627A] hover:bg-[#F1F5FA]"
+                )}
+              >
+                <Sparkles className="h-4 w-4" />
+                Library
+              </button>
             </nav>
             <HeaderWorkspaceSwitcher />
           </div>
         </header>
-        {!isCalendar ? (
+        {isLibrary || detailKitId !== undefined ? (
+          <CreatorKits kitId={detailKitId} />
+        ) : !isCalendar ? (
           <>
             <section className="mt-6 rounded-2xl bg-[#0B1220] p-5 text-white sm:p-7">
               <p className="text-[10px] font-bold uppercase tracking-[.14em] text-[#93C5FD]">
@@ -1268,6 +1462,14 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
                       <p className="mt-2 text-sm leading-6 text-[#68778D]">
                         {idea.brief}
                       </p>
+                      {idea.format === "short_video_kit" ? (
+                        <CreatorKitAction ideaId={idea.id} />
+                      ) : (
+                        <p className="mt-3 text-xs font-medium leading-5 text-[#718097]">
+                          Carousel idea · kit creation is planned for a later
+                          phase.
+                        </p>
+                      )}
                     </article>
                   ))}
                 </div>
@@ -1293,6 +1495,9 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
                   </Button>
                 </div>
               )}
+              <div className="mt-4">
+                <MakeSomethingDifferent />
+              </div>
             </section>
             <section className="mt-7">
               <CreatorPlan weekStart={weekStart} onWeekChange={setWeekStart} />
@@ -1312,6 +1517,9 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
                 </p>
               </div>
               <CircleUserRound className="hidden h-9 w-9 text-[#2563EB] sm:block" />
+            </div>
+            <div className="mt-5">
+              <MakeSomethingDifferent />
             </div>
             <div className="mt-5">
               <CreatorPlan weekStart={weekStart} onWeekChange={setWeekStart} />

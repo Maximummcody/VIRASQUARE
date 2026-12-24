@@ -42,6 +42,30 @@ Ideas, assets/kits, versions, publications, and Audience Signals are distinct co
 8. TypeScript, focused Business regression tests, isolated migration and data-preservation tests, Creator tRPC/database tests, and production build pass.
 9. All Group 2 code/migrations remain on the feature branch; no shared/live DDL, merge to main or deploy occurs.
 
+## Group 3: approved short-form Creator kits and Creator Library
+
+- From a planned Creator Calendar idea whose format is `short_video_kit`, let the creator request its complete text kit using their Creator profile.
+- Add “Make Something Different”: generate a small choice of alternative short-video ideas from the Creator profile, optionally guided by a brief creator-provided direction, and generate a kit only after the creator chooses one.
+- Keep alternatives as a transient choice, not an Idea Bank; do not automatically insert them into the Calendar or replace any plan idea.
+- A complete short-video kit contains a hook, script, filming guidance matched to Creator show-up preferences, and caption. It is text preparation only: no video generation/editing or media calls.
+- Store Creator kits and their exact source-idea snapshot in Creator-owned records, separate from Business `content_items`, Library, visual, and publishing records.
+- Add a separate Creator Library for these kits. Preserve each explicit new version as an immutable version record. A new version is requested by the user and never silently overwrites a prior version. Library displays the latest ready version and permits opening prior versions.
+- Generation failures remain visible and retry is explicit/idempotent; safe ownership checks apply to all kit/version/library operations.
+- Only `short_video_kit` is implemented in this group. Carousel ideas remain clearly identified as not yet kit-ready; designed carousel slides/captions are deferred to a later approved group.
+- No Creator publishing/scheduling, direct publication, Idea Bank, Audience Signals, research provider, carousel graphics, deletion/archiving/version editing, Business Library changes, live/shared DDL, merge to main, deployment, or release in Group 3.
+
+### Group 3 acceptance criteria
+
+1. A selected owned short-video Calendar idea can create one idempotent kit; unsupported carousel ideas cannot create a misleading short-video kit.
+2. “Make Something Different” produces a bounded set of profile-only alternatives, never claims trends/research, stores no Idea Bank records, and does not alter the saved Calendar plan.
+3. The generated kit contains a validated hook, complete short-form script, practical show-up-aware filming guidance, and caption; no video/image/graphic/publishing APIs are called.
+4. Creator-owned kit and immutable version rows are isolated from Business tables; repeated requests and concurrent generation do not duplicate or overwrite records.
+5. A user-requested new version preserves all older versions. Failed generation can be retried explicitly, and the Library retains any prior ready version throughout.
+6. Creator Library lists only the authenticated user’s Creator kits and their versions; a different user/admin cannot read or operate them.
+7. Business behavior remains unchanged and is covered by regression checks.
+8. TypeScript, focused Creator unit/UI/router/database tests, isolated full-migration-chain and legacy Business preservation tests, production build, and diff validation pass.
+9. Group 3 code stays on the feature branch; no shared/live migration, merge to main, deployment or app release occurs.
+
 ## Change control
 
-The Group 2 implementation is authorized within the exact bounds above. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Later groups still require their own impact explanation and approval.
+Groups 2 and 3 are authorized only within their exact bounds above. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Later groups still require their own impact explanation and approval.

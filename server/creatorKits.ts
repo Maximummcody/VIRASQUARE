@@ -1,0 +1,500 @@
+import { createHash, randomUUID } from "node:crypto";
+import { TRPCError } from "@trpc/server";
+import { and, desc, eq, gt, inArray, lt } from "drizzle-orm";
+import {
+  creatorCalendarIdeas,
+  creatorKits,
+  creatorKitVersions,
+  creatorProfiles,
+  type CreatorKitVersion,
+} from "../drizzle/schema";
+import { getDb } from "./db";
+import { getCreatorProfileForUser } from "./creatorWorkspace";
+import type { CreatorPlanContext } from "./creatorAi";
+import {
+  generateCreatorAlternatives,
+  generateCreatorShortVideoKit,
+  type CreatorKitIdea,
+  type CreatorKitOutput,
+} from "./creatorKitAi";
+
+export type CreatorKitSource =
+  | { source: "calendar"; ideaId: number }
+  | { source: "alternative"; idea: CreatorKitIdea };
+const leaseMs = 120_000;
+const notFound = () =>
+  new TRPCError({
+    code: "NOT_FOUND",
+    message: "This Creator kit or idea could not be found.",
+  });
+const conflict = (message: string) =>
+  new TRPCError({ code: "CONFLICT", message });
+
+async function context(userId: number) {
+  // This established resolver also rejects an invalid Business link or wrong workspace kind.
+  const profile = await getCreatorProfileForUser(userId);
+  if (
+    !profile ||
+    profile.onboardingStatus !== "completed" ||
+    !profile.niche ||
+    !profile.intendedAudience ||
+    !profile.creatorGoal ||
+    !profile.showUpModes.length
+  ) {
+    throw new TRPCError({
+      code: "PRECONDITION_FAILED",
+      message: "Finish your Creator setup before creating kits.",
+    });
+  }
+  const database = await getDb();
+  if (!database)
+    throw new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      message: "Database is unavailable.",
+    });
+  const aiProfile: CreatorPlanContext = {
+    niche: profile.niche,
+    intendedAudience: profile.intendedAudience,
+    creatorGoal: profile.creatorGoal,
+    showUpModes: profile.showUpModes,
+    preferredFormats: profile.preferredFormats,
+    platformPreferences: profile.platformPreferences,
+    languagePreference: profile.languagePreference,
+    styleNotes: profile.styleNotes,
+  };
+  return { database, workspaceId: profile.workspaceId, userId, aiProfile };
+}
+
+function publicVersion(version: CreatorKitVersion) {
+  const {
+    generationToken: _token,
+    requestKey: _request,
+    profileSnapshot: _profile,
+    ...result
+  } = version;
+  return result;
+}
+function latestVersions(
+  versions: Array<{
+    id: number;
+    versionNumber: number;
+    status: "generating" | "ready" | "retry_needed";
+    errorCode: string | null;
+    leaseExpiresAt: Date | null;
+  }>
+) {
+  const latest = versions[0];
+  const ready = versions.find(version => version.status === "ready");
+  return {
+    latestVersion: latest
+      ? {
+          id: latest.id,
+          versionNumber: latest.versionNumber,
+          status: latest.status,
+          errorCode: latest.errorCode,
+          leaseExpiresAt: latest.leaseExpiresAt,
+        }
+      : null,
+    latestReadyVersion: ready
+      ? { id: ready.id, versionNumber: ready.versionNumber }
+      : null,
+  };
+}
+
+export async function getCreatorKit(userId: number, kitId: number) {
+  const { database, workspaceId } = await context(userId);
+  const [kit] = await database
+    .select()
+    .from(creatorKits)
+    .where(
+      and(
+        eq(creatorKits.id, kitId),
+        eq(creatorKits.workspaceId, workspaceId),
+        eq(creatorKits.userId, userId)
+      )
+    )
+    .limit(1);
+  if (!kit) throw notFound();
+  const versions = await database
+    .select()
+    .from(creatorKitVersions)
+    .where(
+      and(
+        eq(creatorKitVersions.kitId, kitId),
+        eq(creatorKitVersions.workspaceId, workspaceId)
+      )
+    )
+    .orderBy(desc(creatorKitVersions.versionNumber));
+  return {
+    ...kit,
+    ...latestVersions(versions),
+    versions: versions.map(publicVersion),
+  };
+}
+
+export async function listCreatorKits(
+  userId: number,
+  input: { limit?: number; cursor?: number } = {}
+) {
+  const { database, workspaceId } = await context(userId);
+  const limit = Math.max(1, Math.min(50, input.limit ?? 20));
+  const rows = await database
+    .select()
+    .from(creatorKits)
+    .where(
+      and(
+        eq(creatorKits.workspaceId, workspaceId),
+        eq(creatorKits.userId, userId),
+        input.cursor ? lt(creatorKits.id, input.cursor) : undefined
+      )
+    )
+    .orderBy(desc(creatorKits.id))
+    .limit(limit + 1);
+  const kits = rows.slice(0, limit);
+  const versions = kits.length
+    ? await database
+        .select({
+          kitId: creatorKitVersions.kitId,
+          id: creatorKitVersions.id,
+          versionNumber: creatorKitVersions.versionNumber,
+          status: creatorKitVersions.status,
+          errorCode: creatorKitVersions.errorCode,
+          leaseExpiresAt: creatorKitVersions.leaseExpiresAt,
+        })
+        .from(creatorKitVersions)
+        .where(
+          and(
+            eq(creatorKitVersions.workspaceId, workspaceId),
+            inArray(
+              creatorKitVersions.kitId,
+              kits.map(kit => kit.id)
+            )
+          )
+        )
+        .orderBy(desc(creatorKitVersions.versionNumber))
+    : [];
+  return {
+    items: kits.map(kit => ({
+      ...kit,
+      ...latestVersions(versions.filter(version => version.kitId === kit.id)),
+    })),
+    nextCursor: rows.length > limit ? kits.at(-1)!.id : null,
+  };
+}
+
+export async function getCreatorAlternatives(
+  userId: number,
+  direction?: string
+) {
+  const { aiProfile } = await context(userId);
+  try {
+    return await generateCreatorAlternatives(aiProfile, direction);
+  } catch {
+    throw new TRPCError({
+      code: "INTERNAL_SERVER_ERROR",
+      message:
+        "Alternative ideas are unavailable right now. Your Calendar has not changed; try again when you choose.",
+    });
+  }
+}
+
+type Claim = {
+  kitId: number;
+  versionId: number;
+  token: string;
+  idea: CreatorKitIdea;
+  profile: CreatorPlanContext;
+};
+type KitContext = Awaited<ReturnType<typeof context>>;
+type Transaction = Parameters<
+  Parameters<KitContext["database"]["transaction"]>[0]
+>[0];
+
+async function reserveVersion(
+  transaction: Transaction,
+  ctx: KitContext,
+  kitId: number,
+  versionNumber: number,
+  requestKey: string,
+  idea: CreatorKitIdea
+): Promise<Claim> {
+  const token = randomUUID();
+  const result = await transaction
+    .insert(creatorKitVersions)
+    .values({
+      kitId,
+      workspaceId: ctx.workspaceId,
+      versionNumber,
+      requestKey,
+      profileSnapshot: JSON.stringify(ctx.aiProfile),
+      generationToken: token,
+      leaseExpiresAt: new Date(Date.now() + leaseMs),
+      status: "generating",
+    });
+  return {
+    kitId,
+    versionId: Number(result[0].insertId),
+    token,
+    idea,
+    profile: ctx.aiProfile,
+  };
+}
+
+async function finishGeneration(ctx: KitContext, claim: Claim) {
+  let output: CreatorKitOutput | undefined;
+  try {
+    output = await generateCreatorShortVideoKit(claim.profile, claim.idea);
+  } catch {
+    /* Provider errors are deliberately sanitized; no automatic retry or fallback output. */
+  }
+  await ctx.database
+    .update(creatorKitVersions)
+    .set(
+      output
+        ? {
+            ...output,
+            status: "ready",
+            errorCode: null,
+            generationToken: null,
+            leaseExpiresAt: null,
+            updatedAt: new Date(),
+          }
+        : {
+            status: "retry_needed",
+            errorCode: "generation_unavailable",
+            generationToken: null,
+            leaseExpiresAt: null,
+            updatedAt: new Date(),
+          }
+    )
+    .where(
+      and(
+        eq(creatorKitVersions.id, claim.versionId),
+        eq(creatorKitVersions.kitId, claim.kitId),
+        eq(creatorKitVersions.workspaceId, ctx.workspaceId),
+        eq(creatorKitVersions.status, "generating"),
+        eq(creatorKitVersions.generationToken, claim.token),
+        gt(creatorKitVersions.leaseExpiresAt, new Date())
+      )
+    );
+}
+
+export async function createCreatorKit(
+  userId: number,
+  source: CreatorKitSource
+) {
+  const ctx = await context(userId);
+  let idea: CreatorKitIdea;
+  let calendarIdeaId: number | null = null;
+  if (source.source === "calendar") {
+    const [ownedIdea] = await ctx.database
+      .select()
+      .from(creatorCalendarIdeas)
+      .where(
+        and(
+          eq(creatorCalendarIdeas.id, source.ideaId),
+          eq(creatorCalendarIdeas.workspaceId, ctx.workspaceId)
+        )
+      )
+      .limit(1);
+    if (!ownedIdea) throw notFound();
+    if (ownedIdea.format !== "short_video_kit")
+      throw new TRPCError({
+        code: "PRECONDITION_FAILED",
+        message:
+          "Carousel kits are a later phase. This idea has not been changed.",
+      });
+    idea = {
+      title: ownedIdea.title,
+      objective: ownedIdea.objective || "Develop this Creator idea",
+      format: "short_video_kit",
+      brief: ownedIdea.brief,
+    };
+    calendarIdeaId = ownedIdea.id;
+  } else {
+    idea = source.idea;
+  }
+  const sourceKey =
+    calendarIdeaId !== null
+      ? `calendar:${calendarIdeaId}`
+      : `alternative:${createHash("sha256").update(JSON.stringify(idea)).digest("hex")}`;
+  const reservation = await ctx.database.transaction(async transaction => {
+    // Serialize first kit creation under the existing workspace-owned profile row, not a Business row.
+    await transaction
+      .select({ workspaceId: creatorProfiles.workspaceId })
+      .from(creatorProfiles)
+      .where(eq(creatorProfiles.workspaceId, ctx.workspaceId))
+      .for("update");
+    const [existing] = await transaction
+      .select()
+      .from(creatorKits)
+      .where(
+        and(
+          eq(creatorKits.workspaceId, ctx.workspaceId),
+          eq(creatorKits.userId, userId),
+          eq(creatorKits.sourceKey, sourceKey)
+        )
+      )
+      .limit(1);
+    if (existing) return { kitId: existing.id, claim: null };
+    const inserted = await transaction
+      .insert(creatorKits)
+      .values({
+        workspaceId: ctx.workspaceId,
+        userId,
+        source: source.source,
+        sourceKey,
+        calendarIdeaId,
+        ...idea,
+      });
+    const kitId = Number(inserted[0].insertId);
+    const claim = await reserveVersion(
+      transaction,
+      ctx,
+      kitId,
+      1,
+      `initial:${kitId}`,
+      idea
+    );
+    return { kitId, claim };
+  });
+  if (reservation.claim) await finishGeneration(ctx, reservation.claim);
+  return getCreatorKit(userId, reservation.kitId);
+}
+
+export async function createCreatorKitVersion(
+  userId: number,
+  kitId: number,
+  requestKey: string
+) {
+  const ctx = await context(userId);
+  const claim = await ctx.database.transaction(async transaction => {
+    const [kit] = await transaction
+      .select()
+      .from(creatorKits)
+      .where(
+        and(
+          eq(creatorKits.id, kitId),
+          eq(creatorKits.workspaceId, ctx.workspaceId),
+          eq(creatorKits.userId, userId)
+        )
+      )
+      .limit(1)
+      .for("update");
+    if (!kit) throw notFound();
+    const [requested] = await transaction
+      .select()
+      .from(creatorKitVersions)
+      .where(
+        and(
+          eq(creatorKitVersions.workspaceId, ctx.workspaceId),
+          eq(creatorKitVersions.requestKey, requestKey)
+        )
+      )
+      .limit(1);
+    if (requested) {
+      if (requested.kitId !== kitId)
+        throw conflict("This request belongs to another Creator kit.");
+      return null;
+    }
+    const [latest] = await transaction
+      .select()
+      .from(creatorKitVersions)
+      .where(
+        and(
+          eq(creatorKitVersions.kitId, kitId),
+          eq(creatorKitVersions.workspaceId, ctx.workspaceId)
+        )
+      )
+      .orderBy(desc(creatorKitVersions.versionNumber))
+      .limit(1);
+    if (!latest || latest.status !== "ready")
+      throw conflict(
+        "Finish or explicitly retry the latest version before creating another. Your earlier versions are preserved."
+      );
+    return reserveVersion(
+      transaction,
+      ctx,
+      kitId,
+      latest.versionNumber + 1,
+      requestKey,
+      {
+        title: kit.title,
+        objective: kit.objective,
+        format: kit.format,
+        brief: kit.brief,
+      }
+    );
+  });
+  if (claim) await finishGeneration(ctx, claim);
+  return getCreatorKit(userId, kitId);
+}
+
+export async function retryCreatorKitVersion(
+  userId: number,
+  kitId: number,
+  versionId: number
+) {
+  const ctx = await context(userId);
+  const claim = await ctx.database.transaction(async transaction => {
+    const [kit] = await transaction
+      .select()
+      .from(creatorKits)
+      .where(
+        and(
+          eq(creatorKits.id, kitId),
+          eq(creatorKits.workspaceId, ctx.workspaceId),
+          eq(creatorKits.userId, userId)
+        )
+      )
+      .limit(1)
+      .for("update");
+    if (!kit) throw notFound();
+    const [version] = await transaction
+      .select()
+      .from(creatorKitVersions)
+      .where(
+        and(
+          eq(creatorKitVersions.id, versionId),
+          eq(creatorKitVersions.kitId, kitId),
+          eq(creatorKitVersions.workspaceId, ctx.workspaceId)
+        )
+      )
+      .limit(1)
+      .for("update");
+    if (!version) throw notFound();
+    if (
+      version.status === "ready" ||
+      (version.status === "generating" &&
+        version.leaseExpiresAt &&
+        version.leaseExpiresAt.getTime() > Date.now())
+    )
+      return null;
+    const token = randomUUID();
+    await transaction
+      .update(creatorKitVersions)
+      .set({
+        status: "generating",
+        generationToken: token,
+        leaseExpiresAt: new Date(Date.now() + leaseMs),
+        errorCode: null,
+        updatedAt: new Date(),
+      })
+      .where(eq(creatorKitVersions.id, versionId));
+    // Reuse the exact initial profile snapshot, not an silently updated profile on retry.
+    return {
+      kitId,
+      versionId,
+      token,
+      profile: JSON.parse(version.profileSnapshot) as CreatorPlanContext,
+      idea: {
+        title: kit.title,
+        objective: kit.objective,
+        format: kit.format,
+        brief: kit.brief,
+      },
+    };
+  });
+  if (claim) await finishGeneration(ctx, claim);
+  return getCreatorKit(userId, kitId);
+}

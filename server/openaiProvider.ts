@@ -5,6 +5,7 @@ type StructuredRequest = {
   schemaName: string;
   schema: Record<string, unknown>;
   model?: string;
+  timeoutMs?: number;
 };
 
 const openAiEndpoint = "https://api.openai.com/v1/chat/completions";
@@ -18,7 +19,7 @@ function readProviderError(payload: unknown, fallback: string) {
   return fallback;
 }
 
-export async function requestOpenAiStructuredText({ messages, schemaName, schema, model }: StructuredRequest): Promise<string> {
+export async function requestOpenAiStructuredText({ messages, schemaName, schema, model, timeoutMs }: StructuredRequest): Promise<string> {
   if (process.env.VIRASQUARE_TEST_OPENAI_FAILURE === "usage_exhausted") {
     throw new Error("OpenAI request failed (429): usage exhausted");
   }
@@ -31,6 +32,7 @@ export async function requestOpenAiStructuredText({ messages, schemaName, schema
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
+    ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
     body: JSON.stringify({
       model: model || textModel,
       messages,

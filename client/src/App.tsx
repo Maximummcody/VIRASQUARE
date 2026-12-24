@@ -14,6 +14,8 @@ function Router() {
       <Route path={"/"} component={Home} />
       <Route path={"/creator"} component={Home} />
       <Route path={"/creator/calendar"} component={Home} />
+      <Route path={"/creator/library"} component={Home} />
+      <Route path={"/creator/kit/:id"} component={Home} />
       <Route path={"/design-proof/navy/products"} component={DesignProof} />
       <Route path={"/design-proof/navy"} component={DesignProof} />
       <Route path={"/404"} component={NotFound} />
@@ -37,7 +39,9 @@ function App() {
       >
         <TooltipProvider>
           <Toaster />
-          <div className="virasquare-theme"><Router /></div>
+          <div className="virasquare-theme">
+            <Router />
+          </div>
         </TooltipProvider>
       </ThemeProvider>
     </ErrorBoundary>

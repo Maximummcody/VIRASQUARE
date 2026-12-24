@@ -141,6 +141,13 @@
       "when": 1798129917096,
       "tag": "0019_creator_onboarding_plans",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "5",
+      "when": 1798132908439,
+      "tag": "0020_creator_kits",
+      "breakpoints": true
     }
   ]
 }

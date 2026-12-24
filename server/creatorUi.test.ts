@@ -33,6 +33,20 @@ const mocks = vi.hoisted(() => ({
     data: undefined as any,
     refetch: () => Promise.resolve(undefined),
   },
+  creatorLibrary: {
+    isLoading: false,
+    isError: false,
+    error: undefined as { message: string } | undefined,
+    data: { items: [] as any[], nextCursor: null as number | null },
+    refetch: () => Promise.resolve(undefined),
+  },
+  creatorKit: {
+    isLoading: false,
+    isError: false,
+    error: undefined as { message: string } | undefined,
+    data: undefined as any,
+    refetch: () => Promise.resolve(undefined),
+  },
   calls: [] as Array<{ key: string; args: unknown[] }>,
 }));
 
@@ -53,6 +67,8 @@ vi.mock("@/lib/trpc", () => {
         fetch: async () => undefined,
       },
       week: { invalidate: noop, setData: noop, refetch: noop },
+      library: { invalidate: noop },
+      kit: { invalidate: noop },
     },
     workspaces: { summaries: { invalidate: noop } },
     virasquare: {
@@ -80,6 +96,22 @@ vi.mock("@/lib/trpc", () => {
             return mocks.creatorWeek;
           },
         },
+        alternatives: { useMutation: mutation },
+        createKit: { useMutation: mutation },
+        library: {
+          useQuery: (...args: unknown[]) => {
+            record("creator.library", args);
+            return mocks.creatorLibrary;
+          },
+        },
+        kit: {
+          useQuery: (...args: unknown[]) => {
+            record("creator.kit", args);
+            return mocks.creatorKit;
+          },
+        },
+        newKitVersion: { useMutation: mutation },
+        retryKitVersion: { useMutation: mutation },
         saveDraft: { useMutation: mutation },
         complete: { useMutation: mutation },
         planWeek: { useMutation: mutation },
@@ -197,6 +229,14 @@ beforeEach(() => {
   mocks.creatorWeek.isError = false;
   mocks.creatorWeek.error = { message: "Week unavailable." };
   mocks.creatorWeek.data = undefined;
+  mocks.creatorLibrary.isLoading = false;
+  mocks.creatorLibrary.isError = false;
+  mocks.creatorLibrary.error = undefined;
+  mocks.creatorLibrary.data = { items: [], nextCursor: null };
+  mocks.creatorKit.isLoading = false;
+  mocks.creatorKit.isError = false;
+  mocks.creatorKit.error = undefined;
+  mocks.creatorKit.data = undefined;
   mocks.calls.length = 0;
 });
 
@@ -211,6 +251,11 @@ describe("Creator and workspace UI regressions", () => {
       "Your Creator answers are separate from your Business profile."
     );
     expect(markup).toContain("Continue");
+    expect(markup).not.toContain("Make Something Different");
+    expect(markup).not.toContain("Create / open kit");
+    expect(mocks.calls.some(call => call.key === "creator.library")).toBe(
+      false
+    );
     const weekCalls = mocks.calls.filter(call => call.key === "creator.week");
     expect(weekCalls).toHaveLength(1);
     expect(weekCalls[0]?.args[1]).toEqual({ enabled: false });
@@ -228,7 +273,7 @@ describe("Creator and workspace UI regressions", () => {
     ).toEqual({ enabled: false });
   });
 
-  it("renders completed Creator Today and Calendar views without publishing or kit actions", () => {
+  it("renders completed Creator Today and Calendar navigation without publishing controls", () => {
     setCreatorState("completed");
 
     const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
@@ -237,12 +282,151 @@ describe("Creator and workspace UI regressions", () => {
     expect(markup).toContain("Your creation focus");
     expect(labels).toContain("Today");
     expect(labels).toContain("Calendar");
-    expect(
-      labels.some(label => /publish|schedule|kit|script/i.test(label))
-    ).toBe(false);
+    expect(labels).toContain("Library");
+    expect(labels.some(label => /publish|schedule/i.test(label))).toBe(false);
     const weekCalls = mocks.calls.filter(call => call.key === "creator.week");
     expect(weekCalls.length).toBeGreaterThanOrEqual(2);
     expect(weekCalls[0]?.args[1]).toEqual({ enabled: true });
+  });
+
+  it("shows an empty Creator Library without starting generation", () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/library";
+
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+
+    expect(markup).toContain("Your saved kits");
+    expect(markup).toContain("No kits saved yet.");
+    expect(markup).toContain("Nothing is generated until you ask.");
+    expect(
+      mocks.calls.find(call => call.key === "creator.library")?.args[0]
+    ).toEqual({ limit: 20, cursor: undefined });
+    expect(
+      buttonLabels(markup).some(label =>
+        /publish|schedule|export|delete/i.test(label)
+      )
+    ).toBe(false);
+  });
+
+  it("shows a friendly Creator Library error and explicit retry", () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/library";
+    mocks.creatorLibrary.isError = true;
+    mocks.creatorLibrary.error = { message: "Library unavailable." };
+
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+
+    expect(markup).toContain("Your Creator Library could not be loaded.");
+    expect(markup).toContain("Library unavailable.");
+    expect(buttonLabels(markup)).toContain("Try again");
+  });
+
+  it("renders the latest ready output and prior version history while a newer version needs retry", () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/kit/44";
+    mocks.creatorKit.data = {
+      id: 44,
+      workspaceId: 12,
+      userId: 3,
+      source: "calendar",
+      sourceKey: "calendar:8",
+      calendarIdeaId: 8,
+      title: "A useful short video",
+      objective: "Teach a useful idea",
+      format: "short_video_kit",
+      brief: "Explain the key point.",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      latestVersion: {
+        id: 2,
+        versionNumber: 2,
+        status: "retry_needed",
+        errorCode: "generation_unavailable",
+        leaseExpiresAt: null,
+      },
+      latestReadyVersion: { id: 1, versionNumber: 1 },
+      versions: [
+        {
+          id: 2,
+          kitId: 44,
+          workspaceId: 12,
+          versionNumber: 2,
+          status: "retry_needed",
+          hook: null,
+          script: null,
+          filmingGuidance: null,
+          caption: null,
+          errorCode: "generation_unavailable",
+          leaseExpiresAt: null,
+          createdAt: "2026-01-02T00:00:00.000Z",
+          updatedAt: "2026-01-02T00:00:00.000Z",
+        },
+        {
+          id: 1,
+          kitId: 44,
+          workspaceId: 12,
+          versionNumber: 1,
+          status: "ready",
+          hook: "Start with this hook.",
+          script: "A complete spoken script.",
+          filmingGuidance: "Film a close-up.",
+          caption: "Caption text.",
+          errorCode: null,
+          leaseExpiresAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+    const labels = buttonLabels(markup);
+
+    expect(markup).toContain("Start with this hook.");
+    expect(markup).toContain("A complete spoken script.");
+    expect(markup).toContain("Film a close-up.");
+    expect(markup).toContain("Caption text.");
+    expect(markup).toContain("Version 1");
+    expect(labels).toContain("Retry this version");
+    expect(labels.some(label => label.includes("Create new version"))).toBe(
+      true
+    );
+    const newVersionButton = markup.match(
+      /<button\b[^>]*>[\s\S]*?Create new version[\s\S]*?<\/button>/
+    )?.[0];
+    expect(newVersionButton).toBeDefined();
+    expect(newVersionButton).toContain("disabled");
+    expect(
+      labels.some(label => /publish|schedule|export|delete/i.test(label))
+    ).toBe(false);
+  });
+
+  it("offers Calendar kit creation for short video only and labels carousel as later phase", () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/calendar";
+    const idea = (id: number, format: string) => ({
+      id,
+      title: `Idea ${id}`,
+      objective: "Explain something",
+      format,
+      brief: "A profile-based idea.",
+      creationDate: "2026-12-21",
+    });
+    mocks.creatorWeek.data = {
+      plan: { status: "ready", leaseExpiresAt: null },
+      ideas: [idea(11, "short_video_kit"), idea(12, "carousel_kit")],
+    };
+
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+    const labels = buttonLabels(markup);
+
+    expect(labels).toContain("Create / open kit");
+    expect(markup).toContain(
+      "Carousel idea · kit creation is planned for a later phase."
+    );
+    expect(mocks.calls.some(call => call.key === "creator.createKit")).toBe(
+      false
+    );
   });
 
   it("shows the Business, Creator, and Both first-entry choices", () => {
@@ -308,6 +492,19 @@ describe("Creator and workspace UI regressions", () => {
     expect(markup).not.toContain("Where would you like to begin?");
     expect(markup).not.toContain(
       "Workspace information is unavailable right now."
+    );
+  });
+
+  it("keeps an unauthenticated Creator Library visit on the public landing gate", async () => {
+    mocks.location = "/creator/library";
+    mocks.auth = { loading: false, isAuthenticated: false };
+
+    const markup = await renderHomeAfterLazyChildren(React.createElement(Home));
+
+    expect(markup).not.toContain("Your saved kits");
+    expect(markup).not.toContain("No kits saved yet.");
+    expect(mocks.calls.some(call => call.key === "creator.library")).toBe(
+      false
     );
   });
 });

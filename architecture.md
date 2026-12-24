@@ -29,11 +29,11 @@ The managed database is shared by Preview and production, so no managed writes o
 
 ## Future extension points (not implemented)
 
-Creator profile and resumable onboarding; creation versus publishing availability; planned calendar slots; persistent ideas; workspace-owned content kits and immutable versions; carousel graphics via reusable rendering infrastructure; manual publication records tied to exact versions; Audience Signals with raw-text preservation and deletion policy. Direct Creator publishing requires a separate later approval and finished platform-eligible media, never a script alone.
+Creator profile/onboarding and planned Calendar slots are implemented in Group 2; short-video text kits and retained versions are implemented in Group 3. Remaining extensions are a persistent Idea Bank; carousel graphics via reusable rendering infrastructure; manual publication records tied to exact versions; Audience Signals with raw-text preservation and deletion policy. Direct Creator publishing requires a separate later approval and finished platform-eligible media, never a script alone.
 
 ## Visual and runtime preservation
 
-Existing approved navy/electric-blue identity, layouts, navigation, auth, cookies, Vite/runtime setup and assets are untouched. No new visual assets or services are required for this backend-only group.
+Existing approved navy/electric-blue identity and Business layouts/navigation are retained. Group 2 adds a Creator shell and workspace selector; Group 3 adds Creator-only Library/detail navigation and kit actions. New Creator URLs reuse the established authenticated Home gate. Auth, cookies, Vite/runtime setup and identity assets remain unchanged. No new visual assets are required.
 
 ## Group 2: Creator onboarding and plan architecture
 
@@ -48,3 +48,17 @@ The first-plan mutation marks onboarding complete and pins the initial week befo
 Creator UI is a new, small Today/Calendar shell in the approved ViraSquare styling and uses separate profile/plan APIs. The workspace selector is an additive header control; preserve existing Business layout, view order, forms, Today plan generation and provider flows. There is no Creator content-kit generation in this group. The LLM may generate idea/brief text for one plan, with a single bounded request; no source adapters, trend claims, image generation or provider publication.
 
 Group 2 requires both additive migrations 0018 (workspace identity/backfill) and 0019 (Creator profile/plan). Replay the full chain only in an ephemeral isolated MySQL-compatible database. Seed legacy Business users/data, apply both migrations, verify exact business table preservation and migration linkage, then test Creator onboarding/revisions/plans and real tRPC ownership. Because the project is still on an unpublished feature branch and main auto-publishes, do not run managed DDL, merge main or deploy.
+
+## Group 3: short-video kits, transient alternatives, and Creator Library
+
+Keep the approved Group 2 plan and `creator_calendar_ideas` immutable as a source of planned work. A Creator can request a kit only from an owned idea with format `short_video_kit`; carousel items remain planned ideas and receive no placeholder or mislabeled kit. “Make Something Different” makes one bounded profile-only idea request for three short-video alternatives and returns them to the caller for selection. The choices are not persisted to an Idea Bank or Calendar. Only after explicit selection does the API persist a Creator kit source snapshot and request its first kit version.
+
+Add workspace-owned `creator_kits` records with immutable source type/key, optional Calendar idea FK, and a snapshot of the chosen idea title, objective, format and brief. The unique workspace/source key makes a planned idea or selected alternative idempotent. Add `creator_kit_versions` owned by both the kit and workspace, unique by kit/version number and by workspace/request key. A version stores the validated hook, script, filming guidance and caption as an immutable output. There are no video/media asset, publish, schedule, platform account, or publication columns.
+
+Version generation state and its short lease/fencing token are stored on that version, not on a prior ready version. Initial failure is retry-needed and retry is user initiated against its saved Creator-profile snapshot. An explicit “Create new version” allocates the next version only when the latest version is ready; a failed or expired generation must be retried first. Ready version rows and outputs are immutable. Pending/failed state can change only through fenced generation completion or an explicit retry of that same version. Latest-ready selection is separate from generation status so the Library can continue to show prior working output if a later version fails. API projections omit private generation tokens, request keys and profile snapshots.
+
+Creator alternative and kit endpoints always derive owner identity from authenticated context and resolve the Creator-kind workspace. Planned idea lookups include workspace ownership; Library and version queries also filter by that workspace. The kit provider receives only Creator profile fields and the selected Creator idea; it returns strict structured text and cannot call image, video, research or publication services. Show-up modes influence filming guidance, and a carousel preference alone never converts an off-camera mode into a carousel kit.
+
+Add a Creator-only Library route to the Creator shell. It lists the owner’s kits, latest ready version and prior versions, and distinguishes generating/retry-needed state. Business `content_items`, Business Library, visual and social/publishing services remain unchanged. No kit deletion/archiving, editing, export, Idea Bank, Audience Signals or carousel-graphic system is introduced.
+
+Migration 0020 is additive. Verify 0000–0020 replay only in an empty isolated MySQL-compatible DB, seed Business rows before workspace backfill, and compare all relevant Business/profile/library/product/media/visual/social rows before and after Creator kit activity. Mock only the external text provider; run real tRPC callers and persistence against the isolated DB. Keep the feature branch separate from auto-publishing `main`; do not apply managed DDL, merge, checkpoint or deploy.

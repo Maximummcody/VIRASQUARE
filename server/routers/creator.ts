@@ -12,6 +12,15 @@ import {
   saveCreatorDraft,
 } from "../creatorWorkspace";
 
+import {
+  createCreatorKit,
+  createCreatorKitVersion,
+  getCreatorAlternatives,
+  getCreatorKit,
+  listCreatorKits,
+  retryCreatorKitVersion,
+} from "../creatorKits";
+
 const unique = <T>(items: T[]) => new Set(items).size === items.length;
 const draft = z
   .object({
@@ -57,6 +66,16 @@ const weekStart = z
   }, "Choose a valid Monday for the Creator planning week.");
 const expectedRevision = z.number().int().nonnegative();
 
+const ownedId = z.number().int().positive();
+const kitIdea = z
+  .object({
+    title: z.string().trim().min(1).max(300),
+    objective: z.string().trim().min(1).max(100),
+    format: z.literal("short_video_kit"),
+    brief: z.string().trim().min(1).max(2000),
+  })
+  .strict();
+
 export const creatorRouter = router({
   profile: protectedProcedure.query(({ ctx }) =>
     getCreatorProfileForUser(ctx.user.id)
@@ -101,5 +120,43 @@ export const creatorRouter = router({
     .input(z.object({ weekStart, retry: z.boolean().optional() }).strict())
     .mutation(({ ctx, input }) =>
       generateCreatorWeek(ctx.user.id, input.weekStart, input.retry)
+    ),
+  alternatives: protectedProcedure
+    .input(
+      z.object({ direction: z.string().trim().max(1000).optional() }).strict()
+    )
+    .mutation(({ ctx, input }) =>
+      getCreatorAlternatives(ctx.user.id, input.direction)
+    ),
+  createKit: protectedProcedure
+    .input(
+      z.discriminatedUnion("source", [
+        z.object({ source: z.literal("calendar"), ideaId: ownedId }).strict(),
+        z.object({ source: z.literal("alternative"), idea: kitIdea }).strict(),
+      ])
+    )
+    .mutation(({ ctx, input }) => createCreatorKit(ctx.user.id, input)),
+  library: protectedProcedure
+    .input(
+      z
+        .object({
+          limit: z.number().int().min(1).max(50).optional(),
+          cursor: ownedId.optional(),
+        })
+        .strict()
+    )
+    .query(({ ctx, input }) => listCreatorKits(ctx.user.id, input)),
+  kit: protectedProcedure
+    .input(z.object({ kitId: ownedId }).strict())
+    .query(({ ctx, input }) => getCreatorKit(ctx.user.id, input.kitId)),
+  newKitVersion: protectedProcedure
+    .input(z.object({ kitId: ownedId, requestKey: z.string().uuid() }).strict())
+    .mutation(({ ctx, input }) =>
+      createCreatorKitVersion(ctx.user.id, input.kitId, input.requestKey)
+    ),
+  retryKitVersion: protectedProcedure
+    .input(z.object({ kitId: ownedId, versionId: ownedId }).strict())
+    .mutation(({ ctx, input }) =>
+      retryCreatorKitVersion(ctx.user.id, input.kitId, input.versionId)
     ),
 });

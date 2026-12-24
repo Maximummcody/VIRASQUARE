@@ -1,1 +1,11 @@
-{"routes":[{"path":"/","title":"ViraSquare"},{"path":"/creator","title":"Creator Today"},{"path":"/creator/calendar","title":"Creator Calendar"},{"path":"/design-proof/navy/products","title":"Products Design Proof"},{"path":"/design-proof/navy","title":"Design Proof"}]}
+{
+  "routes": [
+    { "path": "/", "title": "ViraSquare" },
+    { "path": "/creator", "title": "Creator Today" },
+    { "path": "/creator/calendar", "title": "Creator Calendar" },
+    { "path": "/creator/library", "title": "Creator Library" },
+    { "path": "/creator/kit/:id", "title": "Creator Kit" },
+    { "path": "/design-proof/navy/products", "title": "Products Design Proof" },
+    { "path": "/design-proof/navy", "title": "Design Proof" }
+  ]
+}

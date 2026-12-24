@@ -2,12 +2,20 @@ import { asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import { migrate } from "drizzle-orm/mysql2/migrator";
 import { createConnection } from "mysql2/promise";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { randomUUID } from "node:crypto";
 const provider = vi.hoisted(() => ({ requestOpenAiStructuredText: vi.fn() }));
 vi.mock("./openaiProvider", () => provider);
 
@@ -20,6 +28,8 @@ import {
   creatorCalendarIdeas,
   creatorPlanWeeks,
   creatorProfiles,
+  creatorKits,
+  creatorKitVersions,
   productMedia,
   products,
   socialAccounts,
@@ -39,10 +49,15 @@ const explicitlyOptedIn = process.env.VIRASQUARE_TEST_CREATORS === "1";
 function validateIsolatedOptIn() {
   if (!explicitlyOptedIn) return;
   if (process.env.MANUS_WEBDEV_TEST_ACTIVE !== "1") {
-    throw new Error("Creator integration tests require MANUS_WEBDEV_TEST_ACTIVE=1.");
+    throw new Error(
+      "Creator integration tests require MANUS_WEBDEV_TEST_ACTIVE=1."
+    );
   }
   const dsn = process.env.DATABASE_URL;
-  if (!dsn) throw new Error("Creator integration tests require an injected local DATABASE_URL.");
+  if (!dsn)
+    throw new Error(
+      "Creator integration tests require an injected local DATABASE_URL."
+    );
   let hostname: string;
   try {
     hostname = new URL(dsn).hostname;
@@ -50,16 +65,26 @@ function validateIsolatedOptIn() {
     throw new Error("Creator integration tests require a valid DATABASE_URL.");
   }
   if (hostname !== "127.0.0.1" && hostname !== "localhost") {
-    throw new Error(`Refusing Creator integration tests against non-local MySQL host: ${hostname}`);
+    throw new Error(
+      `Refusing Creator integration tests against non-local MySQL host: ${hostname}`
+    );
   }
 }
 
 validateIsolatedOptIn();
 const describeIfOptedIn = explicitlyOptedIn ? describe : describe.skip;
-const sourceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const sourceRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  ".."
+);
 const fixedTime = new Date("2025-04-12T10:20:30.000Z");
 const legacyOpenIds = ["creator-legacy-owner", "creator-legacy-admin"];
-const creatorOnlyOpenIds = ["creator-resume-owner", "creator-failure-owner", "creator-concurrency-owner", "creator-lease-owner"];
+const creatorOnlyOpenIds = [
+  "creator-resume-owner",
+  "creator-failure-owner",
+  "creator-concurrency-owner",
+  "creator-lease-owner",
+];
 const allOpenIds = [...legacyOpenIds, ...creatorOnlyOpenIds];
 
 type LegacySnapshot = {
@@ -88,12 +113,14 @@ const completeDraft = {
 };
 
 function generatedIdeas(count: number) {
-  return JSON.stringify({ ideas: Array.from({ length: count }, (_, index) => ({
-    title: `Ceramics idea ${index + 1}`,
-    objective: "Share a practical care habit",
-    format: index % 2 === 0 ? "short_video_kit" : "carousel_kit",
-    brief: "Offer a concise planning angle for a future content kit.",
-  })) });
+  return JSON.stringify({
+    ideas: Array.from({ length: count }, (_, index) => ({
+      title: `Ceramics idea ${index + 1}`,
+      objective: "Share a practical care habit",
+      format: index % 2 === 0 ? "short_video_kit" : "carousel_kit",
+      brief: "Offer a concise planning angle for a future content kit.",
+    })),
+  });
 }
 
 describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
@@ -110,85 +137,142 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     return row;
   };
 
-  const caller = (account: User | null) => appRouter.createCaller({
-    user: account,
-    req: { protocol: "http", headers: {} } as TrpcContext["req"],
-    res: {} as TrpcContext["res"],
-  });
+  const caller = (account: User | null) =>
+    appRouter.createCaller({
+      user: account,
+      req: { protocol: "http", headers: {} } as TrpcContext["req"],
+      res: {} as TrpcContext["res"],
+    });
 
   async function snapshotLegacyRows(): Promise<LegacySnapshot> {
-    if (!database) throw new Error("Creator migration database is not initialized.");
-    const [profiles, content, productRows, mediaRows, visuals, slides, activity, accounts, attempts] = await Promise.all([
-      database.select().from(businessProfiles).orderBy(asc(businessProfiles.id)),
+    if (!database)
+      throw new Error("Creator migration database is not initialized.");
+    const [
+      profiles,
+      content,
+      productRows,
+      mediaRows,
+      visuals,
+      slides,
+      activity,
+      accounts,
+      attempts,
+    ] = await Promise.all([
+      database
+        .select()
+        .from(businessProfiles)
+        .orderBy(asc(businessProfiles.id)),
       database.select().from(contentItems).orderBy(asc(contentItems.id)),
       database.select().from(products).orderBy(asc(products.id)),
       database.select().from(productMedia).orderBy(asc(productMedia.id)),
-      database.select().from(visualDeliverables).orderBy(asc(visualDeliverables.id)),
+      database
+        .select()
+        .from(visualDeliverables)
+        .orderBy(asc(visualDeliverables.id)),
       database.select().from(visualSlides).orderBy(asc(visualSlides.id)),
-      database.select().from(contentActivityEvents).orderBy(asc(contentActivityEvents.id)),
+      database
+        .select()
+        .from(contentActivityEvents)
+        .orderBy(asc(contentActivityEvents.id)),
       database.select().from(socialAccounts).orderBy(asc(socialAccounts.id)),
-      database.select().from(socialPublishAttempts).orderBy(asc(socialPublishAttempts.id)),
+      database
+        .select()
+        .from(socialPublishAttempts)
+        .orderBy(asc(socialPublishAttempts.id)),
     ]);
-    return { profiles, content, products: productRows, productMedia: mediaRows, visuals, slides, activity, accounts, attempts };
+    return {
+      profiles,
+      content,
+      products: productRows,
+      productMedia: mediaRows,
+      visuals,
+      slides,
+      activity,
+      accounts,
+      attempts,
+    };
   }
 
   async function writeMigrationJournal(entries: MigrationEntry[]) {
-    if (!tempMigrationDir) throw new Error("Creator migration directory is not initialized.");
+    if (!tempMigrationDir)
+      throw new Error("Creator migration directory is not initialized.");
     await mkdir(path.join(tempMigrationDir, "meta"), { recursive: true });
-    await writeFile(path.join(tempMigrationDir, "meta", "_journal.json"), JSON.stringify({
-      version: "7",
-      dialect: "mysql",
-      entries,
-    }, null, 2));
+    await writeFile(
+      path.join(tempMigrationDir, "meta", "_journal.json"),
+      JSON.stringify(
+        {
+          version: "7",
+          dialect: "mysql",
+          entries,
+        },
+        null,
+        2
+      )
+    );
   }
 
   async function useMigrations(entries: MigrationEntry[]) {
-    if (!database || !tempMigrationDir) throw new Error("Creator migration setup is not initialized.");
+    if (!database || !tempMigrationDir)
+      throw new Error("Creator migration setup is not initialized.");
     const sourceMigrations = path.join(sourceRoot, "drizzle");
     for (const entry of entries) {
-      await copyFile(path.join(sourceMigrations, `${entry.tag}.sql`), path.join(tempMigrationDir, `${entry.tag}.sql`));
+      await copyFile(
+        path.join(sourceMigrations, `${entry.tag}.sql`),
+        path.join(tempMigrationDir, `${entry.tag}.sql`)
+      );
     }
     await writeMigrationJournal(entries);
     await migrate(database, { migrationsFolder: tempMigrationDir });
   }
 
   async function seedLegacyRows() {
-    if (!database) throw new Error("Creator migration database is not initialized.");
-    await database.insert(users).values(allOpenIds.map((openId, index) => ({
-      openId,
-      name: `Creator migration owner ${index + 1}`,
-      email: `${openId}@example.test`,
-      role: openId === legacyOpenIds[1] ? "admin" as const : "user" as const,
-      createdAt: fixedTime,
-      updatedAt: fixedTime,
-      lastSignedIn: fixedTime,
-    })));
+    if (!database)
+      throw new Error("Creator migration database is not initialized.");
+    await database.insert(users).values(
+      allOpenIds.map((openId, index) => ({
+        openId,
+        name: `Creator migration owner ${index + 1}`,
+        email: `${openId}@example.test`,
+        role:
+          openId === legacyOpenIds[1] ? ("admin" as const) : ("user" as const),
+        createdAt: fixedTime,
+        updatedAt: fixedTime,
+        lastSignedIn: fixedTime,
+      }))
+    );
     const seededUsers = await database.select().from(users);
     userByOpenId = new Map(seededUsers.map(row => [row.openId, row]));
 
     const owners = legacyOpenIds.map(openId => user(openId));
-    await database.insert(businessProfiles).values(owners.map((owner, index) => ({
-      userId: owner.id,
-      businessName: `Legacy creator test studio ${index + 1}`,
-      businessType: "Handmade ceramics studio",
-      businessCategory: "other" as const,
-      targetAudience: `Customers of legacy owner ${index + 1}`,
-      customerMarket: "Nigeria",
-      contentPillars: JSON.stringify(["Education", "Care"]),
-      postingGoal: "Share practical ideas with customers",
-      weeklyPostGoal: 3,
-      brandVoice: "Warm and direct",
-      brandLogoKey: `creator-test/${index + 1}/logo.png`,
-      brandLogoUrl: `https://example.test/creator-test/${index + 1}/logo.png`,
-      defaultCta: "Ask us for more details.",
-      businessContext: JSON.stringify({ legacyFact: `do-not-overwrite-${index + 1}` }),
-      businessContextStatus: "completed" as const,
-      productInviteStatus: "dismissed" as const,
-      isOnboarded: true,
-      createdAt: fixedTime,
-      updatedAt: fixedTime,
-    })));
-    const profiles = await database.select().from(businessProfiles).orderBy(asc(businessProfiles.id));
+    await database.insert(businessProfiles).values(
+      owners.map((owner, index) => ({
+        userId: owner.id,
+        businessName: `Legacy creator test studio ${index + 1}`,
+        businessType: "Handmade ceramics studio",
+        businessCategory: "other" as const,
+        targetAudience: `Customers of legacy owner ${index + 1}`,
+        customerMarket: "Nigeria",
+        contentPillars: JSON.stringify(["Education", "Care"]),
+        postingGoal: "Share practical ideas with customers",
+        weeklyPostGoal: 3,
+        brandVoice: "Warm and direct",
+        brandLogoKey: `creator-test/${index + 1}/logo.png`,
+        brandLogoUrl: `https://example.test/creator-test/${index + 1}/logo.png`,
+        defaultCta: "Ask us for more details.",
+        businessContext: JSON.stringify({
+          legacyFact: `do-not-overwrite-${index + 1}`,
+        }),
+        businessContextStatus: "completed" as const,
+        productInviteStatus: "dismissed" as const,
+        isOnboarded: true,
+        createdAt: fixedTime,
+        updatedAt: fixedTime,
+      }))
+    );
+    const profiles = await database
+      .select()
+      .from(businessProfiles)
+      .orderBy(asc(businessProfiles.id));
     const firstProfile = profiles.find(row => row.userId === owners[0]!.id)!;
 
     const productResult = await database.insert(products).values({
@@ -196,7 +280,8 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       name: "Legacy clay mug",
       price: "25.00",
       currency: "NGN",
-      details: "A saved Business product record that Creator setup must not alter.",
+      details:
+        "A saved Business product record that Creator setup must not alter.",
       productCategory: "ceramics",
       bestFor: "Everyday tea",
       choiceReasons: "Handmade and durable",
@@ -218,10 +303,13 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       title: "Legacy Business post",
       objective: "Build trust",
       format: "carousel",
-      brief: "A saved Business calendar item with its legacy profile reference.",
+      brief:
+        "A saved Business calendar item with its legacy profile reference.",
       caption: "Preserved caption.",
       hashtags: JSON.stringify(["#legacy"]),
-      carouselSlides: JSON.stringify([{ heading: "Saved", body: "Historical Business copy." }]),
+      carouselSlides: JSON.stringify([
+        { heading: "Saved", body: "Historical Business copy." },
+      ]),
       requiresProduct: true,
       preparationNote: "Use the legacy saved product image.",
       status: "completed",
@@ -322,23 +410,39 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
 
   beforeAll(async () => {
     const dsn = process.env.DATABASE_URL;
-    if (!dsn) throw new Error("DATABASE_URL disappeared after Creator opt-in validation.");
+    if (!dsn)
+      throw new Error(
+        "DATABASE_URL disappeared after Creator opt-in validation."
+      );
     connection = await createConnection(dsn);
     database = drizzle(connection, { schema, mode: "default" });
 
     const sourceMigrations = path.join(sourceRoot, "drizzle");
-    const journal = JSON.parse(await readFile(path.join(sourceMigrations, "meta", "_journal.json"), "utf8")) as {
+    const journal = JSON.parse(
+      await readFile(
+        path.join(sourceMigrations, "meta", "_journal.json"),
+        "utf8"
+      )
+    ) as {
       version: string;
       dialect: string;
       entries: MigrationEntry[];
     };
     const throughLegacySchema = journal.entries.filter(entry => entry.idx < 18);
-    const fullChain = journal.entries.filter(entry => entry.idx <= 19);
-    if (throughLegacySchema.length !== 18 || fullChain.length !== 20 || fullChain.at(-1)?.tag !== "0019_creator_onboarding_plans") {
-      throw new Error("Expected the complete migration chain from 0000 through 0019.");
+    const fullChain = journal.entries.filter(entry => entry.idx <= 20);
+    if (
+      throughLegacySchema.length !== 18 ||
+      fullChain.length !== 21 ||
+      fullChain.at(-1)?.tag !== "0020_creator_kits"
+    ) {
+      throw new Error(
+        "Expected the complete migration chain from 0000 through 0020."
+      );
     }
 
-    tempMigrationDir = await mkdtemp(path.join(tmpdir(), "virasquare-creators-migrations-"));
+    tempMigrationDir = await mkdtemp(
+      path.join(tmpdir(), "virasquare-creators-migrations-")
+    );
     await useMigrations(throughLegacySchema);
     await seedLegacyRows();
     legacySnapshot = await snapshotLegacyRows();
@@ -354,11 +458,19 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
 
     await useMigrations(fullChain);
     expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
-    const businessWorkspaces = await database.select().from(workspaces).where(eq(workspaces.kind, "business"));
-    const links = await database.select().from(businessWorkspaceProfiles).orderBy(asc(businessWorkspaceProfiles.workspaceId));
+    const businessWorkspaces = await database
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.kind, "business"));
+    const links = await database
+      .select()
+      .from(businessWorkspaceProfiles)
+      .orderBy(asc(businessWorkspaceProfiles.workspaceId));
     expect(businessWorkspaces).toHaveLength(2);
     expect(links).toHaveLength(2);
-    servicePool = (await getDb())?.$client as unknown as { promise: () => { end: () => Promise<void> } } | undefined;
+    servicePool = (await getDb())?.$client as unknown as
+      | { promise: () => { end: () => Promise<void> } }
+      | undefined;
   }, 120_000);
 
   afterAll(async () => {
@@ -368,7 +480,8 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       try {
         if (connection) await connection.end();
       } finally {
-        if (tempMigrationDir) await rm(tempMigrationDir, { recursive: true, force: true });
+        if (tempMigrationDir)
+          await rm(tempMigrationDir, { recursive: true, force: true });
       }
     }
   });
@@ -383,10 +496,31 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     expect(first).toEqual(second);
     expect(second).toEqual(third);
     expect(first.map(row => row.kind).sort()).toEqual(["business", "creator"]);
-    expect(first.find(row => row.kind === "business")).toMatchObject({ setupStatus: "completed", label: "Legacy creator test studio 1" });
-    expect(first.find(row => row.kind === "creator")).toMatchObject({ setupStatus: "in_progress", label: "Creator" });
-    expect(await database!.select().from(workspaces).where(eq(workspaces.userId, account.id))).toHaveLength(2);
-    expect(await database!.select().from(creatorProfiles).where(eq(creatorProfiles.workspaceId, first.find(row => row.kind === "creator")!.id))).toHaveLength(1);
+    expect(first.find(row => row.kind === "business")).toMatchObject({
+      setupStatus: "completed",
+      label: "Legacy creator test studio 1",
+    });
+    expect(first.find(row => row.kind === "creator")).toMatchObject({
+      setupStatus: "in_progress",
+      label: "Creator",
+    });
+    expect(
+      await database!
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.userId, account.id))
+    ).toHaveLength(2);
+    expect(
+      await database!
+        .select()
+        .from(creatorProfiles)
+        .where(
+          eq(
+            creatorProfiles.workspaceId,
+            first.find(row => row.kind === "creator")!.id
+          )
+        )
+    ).toHaveLength(1);
   });
 
   it("authenticates Creator callers, rejects forged owners and foreign/wrong-kind workspace IDs", async () => {
@@ -394,23 +528,61 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     const foreignAdmin = user(legacyOpenIds[1]!);
     await ensureCreatorWorkspace(owner);
     await ensureCreatorWorkspace(foreignAdmin);
-    const ownerCreator = (await caller(owner).workspaces.list()).find(row => row.kind === "creator")!;
-    const adminCreator = (await caller(foreignAdmin).workspaces.list()).find(row => row.kind === "creator")!;
+    const ownerCreator = (await caller(owner).workspaces.list()).find(
+      row => row.kind === "creator"
+    )!;
+    const adminCreator = (await caller(foreignAdmin).workspaces.list()).find(
+      row => row.kind === "creator"
+    )!;
 
-    await expect(caller(null).creator.profile()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    await expect(caller(null).creator.saveDraft({ draft: { niche: "forged" }, step: 1, expectedRevision: 0 })).rejects.toMatchObject({ code: "UNAUTHORIZED" });
-    await expect(caller(foreignAdmin).creator.profile()).resolves.toMatchObject({ niche: null, revision: 0 });
-    await expect(caller(foreignAdmin).creator.profile()).resolves.not.toEqual(await caller(owner).creator.profile());
-    await expect(caller(owner).creator.saveDraft({ draft: { niche: "forged" }, step: 1, expectedRevision: 0, userId: foreignAdmin.id } as never))
-      .rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(caller(foreignAdmin).workspaces.context({ workspaceId: ownerCreator.id, expectedKind: "creator" }))
-      .rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(caller(owner).workspaces.context({ workspaceId: ownerCreator.id, expectedKind: "business" }))
-      .rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(caller(owner).workspaces.context({ workspaceId: adminCreator.id, expectedKind: "creator" }))
-      .rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(caller(owner).workspaces.chooseSetup({ choice: "creator", userId: foreignAdmin.id } as never))
-      .rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(caller(null).creator.profile()).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+    });
+    await expect(
+      caller(null).creator.saveDraft({
+        draft: { niche: "forged" },
+        step: 1,
+        expectedRevision: 0,
+      })
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(caller(foreignAdmin).creator.profile()).resolves.toMatchObject(
+      { niche: null, revision: 0 }
+    );
+    await expect(caller(foreignAdmin).creator.profile()).resolves.not.toEqual(
+      await caller(owner).creator.profile()
+    );
+    await expect(
+      caller(owner).creator.saveDraft({
+        draft: { niche: "forged" },
+        step: 1,
+        expectedRevision: 0,
+        userId: foreignAdmin.id,
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      caller(foreignAdmin).workspaces.context({
+        workspaceId: ownerCreator.id,
+        expectedKind: "creator",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      caller(owner).workspaces.context({
+        workspaceId: ownerCreator.id,
+        expectedKind: "business",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      caller(owner).workspaces.context({
+        workspaceId: adminCreator.id,
+        expectedKind: "creator",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      caller(owner).workspaces.chooseSetup({
+        choice: "creator",
+        userId: foreignAdmin.id,
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
   });
 
   it("rejects invalid preferences and incomplete onboarding without calling the plan provider", async () => {
@@ -427,28 +599,62 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       { userId: account.id },
     ];
     for (const draft of invalidDrafts) {
-      await expect(caller(account).creator.saveDraft({ draft, step: 0, expectedRevision: 0 } as never))
-        .rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await expect(
+        caller(account).creator.saveDraft({
+          draft,
+          step: 0,
+          expectedRevision: 0,
+        } as never)
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     }
-    await expect(caller(account).creator.complete({ draft: {}, expectedRevision: 0, weekStart: "2026-12-21" }))
-      .rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
-    await expect(caller(account).creator.complete({ draft: completeDraft, expectedRevision: 0, weekStart: "2026-12-22" }))
-      .rejects.toMatchObject({ code: "BAD_REQUEST" });
-    await expect(caller(account).creator.planWeek({ weekStart: "2026-12-21" }))
-      .rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
-    expect(await caller(account).creator.profile()).toMatchObject({ onboardingStatus: "in_progress", revision: 0 });
+    await expect(
+      caller(account).creator.complete({
+        draft: {},
+        expectedRevision: 0,
+        weekStart: "2026-12-21",
+      })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    await expect(
+      caller(account).creator.complete({
+        draft: completeDraft,
+        expectedRevision: 0,
+        weekStart: "2026-12-22",
+      })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      caller(account).creator.planWeek({ weekStart: "2026-12-21" })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(await caller(account).creator.profile()).toMatchObject({
+      onboardingStatus: "in_progress",
+      revision: 0,
+    });
     expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
   });
 
   it("persists resumable draft revisions, rejects stale writes, and allows skipped optional fields and publishing goal zero", async () => {
-    provider.requestOpenAiStructuredText.mockReset().mockResolvedValueOnce(generatedIdeas(2));
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(generatedIdeas(2));
     const account = user(creatorOnlyOpenIds[0]!);
     await ensureCreatorWorkspace(account);
 
-    const first = await caller(account).creator.saveDraft({ draft: { niche: "handmade ceramics" }, step: 1, expectedRevision: 0 });
-    expect(first).toMatchObject({ niche: "handmade ceramics", onboardingStep: 1, revision: 1 });
-    await expect(caller(account).creator.saveDraft({ draft: { niche: "stale replacement" }, step: 2, expectedRevision: 0 }))
-      .rejects.toMatchObject({ code: "CONFLICT" });
+    const first = await caller(account).creator.saveDraft({
+      draft: { niche: "handmade ceramics" },
+      step: 1,
+      expectedRevision: 0,
+    });
+    expect(first).toMatchObject({
+      niche: "handmade ceramics",
+      onboardingStep: 1,
+      revision: 1,
+    });
+    await expect(
+      caller(account).creator.saveDraft({
+        draft: { niche: "stale replacement" },
+        step: 2,
+        expectedRevision: 0,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
 
     const resumed = await caller(account).creator.profile();
     expect(resumed).toMatchObject({ niche: "handmade ceramics", revision: 1 });
@@ -465,18 +671,45 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       step: 3,
       expectedRevision: first.revision,
     });
-    expect(second).toMatchObject({ onboardingStep: 3, revision: 2, weeklyPublishingGoal: 0 });
+    expect(second).toMatchObject({
+      onboardingStep: 3,
+      revision: 2,
+      weeklyPublishingGoal: 0,
+    });
     expect(second.platformPreferences).toEqual([]);
     expect(second.languagePreference).toBeNull();
     expect(second.styleNotes).toBeNull();
 
-    const completed = await caller(account).creator.complete({ draft: {}, expectedRevision: second.revision, weekStart: "2026-12-21" });
-    expect(completed.profile).toMatchObject({ onboardingStatus: "completed", revision: 3, onboardingStep: 4, weeklyPublishingGoal: 0 });
-    expect(completed.profile).toMatchObject({ platformPreferences: [], languagePreference: null, styleNotes: null });
-    expect(completed.week).toMatchObject({ plan: { status: "ready", weekStart: "2026-12-21", expectedItemCount: 2 } });
+    const completed = await caller(account).creator.complete({
+      draft: {},
+      expectedRevision: second.revision,
+      weekStart: "2026-12-21",
+    });
+    expect(completed.profile).toMatchObject({
+      onboardingStatus: "completed",
+      revision: 3,
+      onboardingStep: 4,
+      weeklyPublishingGoal: 0,
+    });
+    expect(completed.profile).toMatchObject({
+      platformPreferences: [],
+      languagePreference: null,
+      styleNotes: null,
+    });
+    expect(completed.week).toMatchObject({
+      plan: { status: "ready", weekStart: "2026-12-21", expectedItemCount: 2 },
+    });
     expect(completed.week!.ideas).toHaveLength(2);
-    expect(completed.week!.ideas.every(idea => ["2026-12-22", "2026-12-24"].includes(idea.creationDate))).toBe(true);
-    expect(completed.week!.ideas.every(idea => !("publishDate" in idea) && !("publishTime" in idea))).toBe(true);
+    expect(
+      completed.week!.ideas.every(idea =>
+        ["2026-12-22", "2026-12-24"].includes(idea.creationDate)
+      )
+    ).toBe(true);
+    expect(
+      completed.week!.ideas.every(
+        idea => !("publishDate" in idea) && !("publishTime" in idea)
+      )
+    ).toBe(true);
     expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
   });
 
@@ -484,7 +717,9 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     const account = user(creatorOnlyOpenIds[1]!);
     await ensureCreatorWorkspace(account);
     const initial = await caller(account).creator.profile();
-    provider.requestOpenAiStructuredText.mockReset().mockRejectedValueOnce(new Error("simulated provider outage"));
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockRejectedValueOnce(new Error("simulated provider outage"));
 
     const failed = await caller(account).creator.complete({
       draft: {
@@ -505,37 +740,63 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       weeklyPublishingGoal: 0,
       initialWeekStart: "2026-12-21",
     });
-    expect(failed.week).toMatchObject({ plan: { status: "retry_needed", errorCode: "generation_unavailable" }, ideas: [] });
+    expect(failed.week).toMatchObject({
+      plan: { status: "retry_needed", errorCode: "generation_unavailable" },
+      ideas: [],
+    });
     expect(failed.week!.plan).not.toHaveProperty("generationToken");
     expect(failed.week!.plan.leaseExpiresAt).toBeNull();
-    const providerCallsAfterFailure = provider.requestOpenAiStructuredText.mock.calls.length;
+    const providerCallsAfterFailure =
+      provider.requestOpenAiStructuredText.mock.calls.length;
 
-    const noImplicitRetry = await caller(account).creator.planWeek({ weekStart: "2026-12-21" });
+    const noImplicitRetry = await caller(account).creator.planWeek({
+      weekStart: "2026-12-21",
+    });
     expect(noImplicitRetry).toEqual(failed.week);
-    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(providerCallsAfterFailure);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(
+      providerCallsAfterFailure
+    );
 
-    provider.requestOpenAiStructuredText.mockResolvedValueOnce(generatedIdeas(2));
-    const retried = await caller(account).creator.planWeek({ weekStart: "2026-12-21", retry: true });
-    expect(retried).toMatchObject({ plan: { status: "ready", expectedItemCount: 2, errorCode: null }, ideas: expect.any(Array) });
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      generatedIdeas(2)
+    );
+    const retried = await caller(account).creator.planWeek({
+      weekStart: "2026-12-21",
+      retry: true,
+    });
+    expect(retried).toMatchObject({
+      plan: { status: "ready", expectedItemCount: 2, errorCode: null },
+      ideas: expect.any(Array),
+    });
     expect(retried!.ideas).toHaveLength(2);
     expect(retried!.plan).not.toHaveProperty("generationToken");
     expect(retried!.plan.leaseExpiresAt).toBeNull();
     const originalIdeas = retried!.ideas;
-    const subsequentRead = await caller(account).creator.week({ weekStart: "2026-12-21" });
+    const subsequentRead = await caller(account).creator.week({
+      weekStart: "2026-12-21",
+    });
     expect(subsequentRead).toEqual(retried);
 
     provider.requestOpenAiStructuredText.mockReset();
-    const readyRevisit = await caller(account).creator.planWeek({ weekStart: "2026-12-21", retry: true });
+    const readyRevisit = await caller(account).creator.planWeek({
+      weekStart: "2026-12-21",
+      retry: true,
+    });
     expect(readyRevisit).toEqual(retried);
     const duplicateComplete = await caller(account).creator.complete({
-      draft: { ...completeDraft, niche: "a changed profile must not replace the saved version" },
+      draft: {
+        ...completeDraft,
+        niche: "a changed profile must not replace the saved version",
+      },
       expectedRevision: 0,
       weekStart: "2026-12-28",
     });
     expect(duplicateComplete.profile).toEqual(failed.profile);
     expect(duplicateComplete.week).toEqual(retried);
     expect(duplicateComplete.week!.ideas).toEqual(originalIdeas);
-    expect(await caller(account).creator.week({ weekStart: "2026-12-28" })).toBeNull();
+    expect(
+      await caller(account).creator.week({ weekStart: "2026-12-28" })
+    ).toBeNull();
     expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
     expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
   });
@@ -543,34 +804,65 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
   it("serializes concurrent plan calls and returns an active lease without exposing its token", async () => {
     const account = user(creatorOnlyOpenIds[2]!);
     await ensureCreatorWorkspace(account);
-    provider.requestOpenAiStructuredText.mockReset().mockResolvedValueOnce(generatedIdeas(2));
-    await caller(account).creator.complete({ draft: completeDraft, expectedRevision: 0, weekStart: "2026-12-21" });
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(generatedIdeas(2));
+    await caller(account).creator.complete({
+      draft: completeDraft,
+      expectedRevision: 0,
+      weekStart: "2026-12-21",
+    });
 
     let releaseProvider!: (value: string) => void;
-    const waitingResponse = new Promise<string>(resolve => { releaseProvider = resolve; });
-    provider.requestOpenAiStructuredText.mockReset().mockImplementationOnce(() => waitingResponse);
-    const firstGeneration = caller(account).creator.planWeek({ weekStart: "2026-12-28" });
-    await vi.waitFor(() => expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1));
+    const waitingResponse = new Promise<string>(resolve => {
+      releaseProvider = resolve;
+    });
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockImplementationOnce(() => waitingResponse);
+    const firstGeneration = caller(account).creator.planWeek({
+      weekStart: "2026-12-28",
+    });
+    await vi.waitFor(() =>
+      expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1)
+    );
 
-    const concurrentCall = await caller(account).creator.planWeek({ weekStart: "2026-12-28", retry: true });
-    expect(concurrentCall).toMatchObject({ plan: { status: "generating", weekStart: "2026-12-28" }, ideas: [] });
+    const concurrentCall = await caller(account).creator.planWeek({
+      weekStart: "2026-12-28",
+      retry: true,
+    });
+    expect(concurrentCall).toMatchObject({
+      plan: { status: "generating", weekStart: "2026-12-28" },
+      ideas: [],
+    });
     expect(concurrentCall!.plan.leaseExpiresAt).toBeInstanceOf(Date);
     expect(concurrentCall!.plan).not.toHaveProperty("generationToken");
     expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
 
     releaseProvider(generatedIdeas(2));
     const finished = await firstGeneration;
-    expect(finished).toMatchObject({ plan: { status: "ready", expectedItemCount: 2 }, ideas: expect.any(Array) });
+    expect(finished).toMatchObject({
+      plan: { status: "ready", expectedItemCount: 2 },
+      ideas: expect.any(Array),
+    });
     expect(finished!.ideas).toHaveLength(2);
   });
 
   it("requires explicit retry for expired leases and fences an expired worker token", async () => {
     const account = user(creatorOnlyOpenIds[3]!);
     await ensureCreatorWorkspace(account);
-    provider.requestOpenAiStructuredText.mockReset().mockResolvedValueOnce(generatedIdeas(2));
-    await caller(account).creator.complete({ draft: completeDraft, expectedRevision: 0, weekStart: "2026-12-21" });
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(generatedIdeas(2));
+    await caller(account).creator.complete({
+      draft: completeDraft,
+      expectedRevision: 0,
+      weekStart: "2026-12-21",
+    });
 
-    const workspace = (await caller(account).workspaces.list()).find(row => row.kind === "creator")!;
+    const workspace = (await caller(account).workspaces.list()).find(
+      row => row.kind === "creator"
+    )!;
     await database!.insert(creatorPlanWeeks).values({
       workspaceId: workspace.id,
       weekStart: "2027-01-04",
@@ -581,41 +873,573 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     });
     provider.requestOpenAiStructuredText.mockReset();
 
-    const notRetried = await caller(account).creator.planWeek({ weekStart: "2027-01-04" });
-    expect(notRetried).toMatchObject({ plan: { status: "generating", weekStart: "2027-01-04" }, ideas: [] });
+    const notRetried = await caller(account).creator.planWeek({
+      weekStart: "2027-01-04",
+    });
+    expect(notRetried).toMatchObject({
+      plan: { status: "generating", weekStart: "2027-01-04" },
+      ideas: [],
+    });
     expect(notRetried!.plan).not.toHaveProperty("generationToken");
     expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
 
     let releaseProvider!: (value: string) => void;
-    const waitingResponse = new Promise<string>(resolve => { releaseProvider = resolve; });
-    provider.requestOpenAiStructuredText.mockImplementationOnce(() => waitingResponse);
-    const explicitRetry = caller(account).creator.planWeek({ weekStart: "2027-01-04", retry: true });
-    await vi.waitFor(() => expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1));
+    const waitingResponse = new Promise<string>(resolve => {
+      releaseProvider = resolve;
+    });
+    provider.requestOpenAiStructuredText.mockImplementationOnce(
+      () => waitingResponse
+    );
+    const explicitRetry = caller(account).creator.planWeek({
+      weekStart: "2027-01-04",
+      retry: true,
+    });
+    await vi.waitFor(() =>
+      expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1)
+    );
 
-    const [reserved] = await database!.select().from(creatorPlanWeeks).where(eq(creatorPlanWeeks.weekStart, "2027-01-04"));
+    const [reserved] = await database!
+      .select()
+      .from(creatorPlanWeeks)
+      .where(eq(creatorPlanWeeks.weekStart, "2027-01-04"));
     expect(reserved!.generationToken).toBeTruthy();
     expect(reserved!.generationToken).not.toBe("expired-lease-token");
     expect(reserved!.leaseExpiresAt!.getTime()).toBeGreaterThan(Date.now());
-    await database!.update(creatorPlanWeeks).set({ generationToken: "newer-fencing-token" }).where(eq(creatorPlanWeeks.id, reserved!.id));
+    await database!
+      .update(creatorPlanWeeks)
+      .set({ generationToken: "newer-fencing-token" })
+      .where(eq(creatorPlanWeeks.id, reserved!.id));
 
     releaseProvider(generatedIdeas(2));
     const oldWorkerResult = await explicitRetry;
-    expect(oldWorkerResult).toMatchObject({ plan: { status: "generating", weekStart: "2027-01-04" }, ideas: [] });
+    expect(oldWorkerResult).toMatchObject({
+      plan: { status: "generating", weekStart: "2027-01-04" },
+      ideas: [],
+    });
     expect(oldWorkerResult!.plan).not.toHaveProperty("generationToken");
-    const [fenced] = await database!.select().from(creatorPlanWeeks).where(eq(creatorPlanWeeks.id, reserved!.id));
+    const [fenced] = await database!
+      .select()
+      .from(creatorPlanWeeks)
+      .where(eq(creatorPlanWeeks.id, reserved!.id));
     expect(fenced!.generationToken).toBe("newer-fencing-token");
-    expect(await database!.select().from(creatorCalendarIdeas).where(eq(creatorCalendarIdeas.planWeekId, reserved!.id))).toHaveLength(0);
+    expect(
+      await database!
+        .select()
+        .from(creatorCalendarIdeas)
+        .where(eq(creatorCalendarIdeas.planWeekId, reserved!.id))
+    ).toHaveLength(0);
   });
 
-  it("preserves every seeded Business row through Creator setup, failed generation, and retry", async () => {
+  const kitOutput = (label = "original") =>
+    JSON.stringify({
+      hook: `A useful mug-care habit: ${label}.`,
+      script: `Start with a clean mug. Show the drying step carefully, explain why it matters, and close by inviting viewers to try this practical habit. ${label}.`,
+      filmingGuidance:
+        "Film your hands demonstrating the habit; add a calm voiceover. Keep your face off camera and use natural light.",
+      caption: `One small habit for your everyday mug. ${label}.`,
+    });
+  const alternative = (title: string) => ({
+    title,
+    objective: "Teach a care habit",
+    format: "short_video_kit" as const,
+    brief: "Demonstrate a practical mug-care routine without being on camera.",
+  });
+
+  it("authenticates every kit endpoint and rejects malformed, foreign, carousel and forged-owner requests before provider spend", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const admin = user(legacyOpenIds[1]!);
+    provider.requestOpenAiStructuredText.mockReset();
+    const requests = [
+      () => caller(null).creator.library({}),
+      () => caller(null).creator.kit({ kitId: 1 }),
+      () => caller(null).creator.alternatives({}),
+      () => caller(null).creator.createKit({ source: "calendar", ideaId: 1 }),
+      () =>
+        caller(null).creator.newKitVersion({
+          kitId: 1,
+          requestKey: randomUUID(),
+        }),
+      () => caller(null).creator.retryKitVersion({ kitId: 1, versionId: 1 }),
+    ];
+    for (const request of requests)
+      await expect(request()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    const plan = await caller(owner).creator.week({ weekStart: "2026-12-21" });
+    const carousel = plan!.ideas.find(idea => idea.format === "carousel_kit")!;
+    await expect(
+      caller(owner).creator.createKit({
+        source: "calendar",
+        ideaId: carousel.id,
+      })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    const foreignPlan = await caller(user(creatorOnlyOpenIds[2]!)).creator.week(
+      { weekStart: "2026-12-21" }
+    );
+    await expect(
+      caller(owner).creator.createKit({
+        source: "calendar",
+        ideaId: foreignPlan!.ideas[0]!.id,
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(caller(admin).creator.alternatives({})).rejects.toMatchObject({
+      code: "PRECONDITION_FAILED",
+    });
+    for (const payload of [
+      {
+        source: "alternative",
+        idea: { ...alternative("Bad"), format: "carousel_kit" },
+      },
+      { source: "alternative", idea: { ...alternative("Bad"), title: " " } },
+      { source: "alternative", idea: alternative("Bad"), userId: admin.id },
+    ])
+      await expect(
+        caller(owner).creator.createKit(payload as never)
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      caller(owner).creator.library({ limit: 51 })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      caller(owner).creator.alternatives({ direction: "x".repeat(1001) })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+  });
+
+  it("creates one source-linked complete kit, retains the Calendar, and exposes only safe Creator Library/version projections", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const beforePlan = await caller(owner).creator.week({
+      weekStart: "2026-12-21",
+    });
+    const idea = beforePlan!.ideas.find(
+      item => item.format === "short_video_kit"
+    )!;
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(kitOutput());
+    const first = await caller(owner).creator.createKit({
+      source: "calendar",
+      ideaId: idea.id,
+    });
+    expect(first).toMatchObject({
+      userId: owner.id,
+      calendarIdeaId: idea.id,
+      title: idea.title,
+      brief: idea.brief,
+      source: "calendar",
+      latestVersion: { status: "ready", versionNumber: 1 },
+      latestReadyVersion: { versionNumber: 1 },
+    });
+    expect(first.versions).toHaveLength(1);
+    expect(first.versions[0]).toMatchObject(JSON.parse(kitOutput()));
+    const repeat = await caller(owner).creator.createKit({
+      source: "calendar",
+      ideaId: idea.id,
+    });
+    expect(repeat).toEqual(first);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    expect(
+      await caller(owner).creator.week({ weekStart: "2026-12-21" })
+    ).toEqual(beforePlan);
+    const library = await caller(owner).creator.library({});
+    expect(library.items).toHaveLength(1);
+    expect(library.items[0]!.id).toBe(first.id);
+    expect(JSON.stringify(first)).not.toMatch(
+      /generationToken|profileSnapshot|requestKey|encryptedAccessToken/
+    );
+    expect(JSON.stringify(library)).not.toMatch(
+      /generationToken|profileSnapshot|requestKey|filmingGuidance/
+    );
+    await expect(
+      caller(user(creatorOnlyOpenIds[2]!)).creator.kit({ kitId: first.id })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      caller(user(creatorOnlyOpenIds[2]!)).creator.newKitVersion({
+        kitId: first.id,
+        requestKey: randomUUID(),
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      caller(user(creatorOnlyOpenIds[2]!)).creator.retryKitVersion({
+        kitId: first.id,
+        versionId: first.versions[0]!.id,
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(
+      (await caller(user(creatorOnlyOpenIds[2]!)).creator.library({})).items
+    ).toEqual([]);
+    // Admin privilege is not permission to read another Creator's kits.
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      generatedIdeas(2)
+    );
+    await caller(user(legacyOpenIds[1]!)).creator.complete({
+      draft: completeDraft,
+      expectedRevision: 0,
+      weekStart: "2026-12-21",
+    });
+    await expect(
+      caller(user(legacyOpenIds[1]!)).creator.kit({ kitId: first.id })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const foreignWorkspace = (
+      await caller(user(creatorOnlyOpenIds[2]!)).workspaces.list()
+    ).find(row => row.kind === "creator")!;
+    await expect(
+      database!.insert(creatorKitVersions).values({
+        kitId: first.id,
+        workspaceId: foreignWorkspace.id,
+        versionNumber: 999,
+        requestKey: randomUUID(),
+        profileSnapshot: "{}",
+        status: "retry_needed",
+      })
+    ).rejects.toThrow();
+    expect(
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.kitId, first.id))
+    ).toHaveLength(1);
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+  });
+
+  it("keeps alternatives transient until chosen, creates only the selected kit, and paginates the separate Creator Library", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const beforeIdeas = await database!.select().from(creatorCalendarIdeas);
+    const beforeKits = await database!.select().from(creatorKits);
+    const choices = [
+      {
+        ...alternative("A different drying routine"),
+        brief: "Demonstrate a gentle drying routine with a clean towel.",
+      },
+      {
+        ...alternative("How I store mugs"),
+        brief:
+          "Show a stable shelf arrangement to keep everyday mugs accessible.",
+      },
+      {
+        ...alternative("A care mistake to avoid"),
+        brief: "Explain how to avoid rushing when handling your handmade mug.",
+      },
+    ];
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(JSON.stringify({ ideas: choices }));
+    const returned = await caller(owner).creator.alternatives({
+      direction: "Something practical",
+    });
+    expect(returned).toEqual(choices);
+    expect(await database!.select().from(creatorCalendarIdeas)).toEqual(
+      beforeIdeas
+    );
+    expect(await database!.select().from(creatorKits)).toEqual(beforeKits);
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      kitOutput("different")
+    );
+    const chosen = await caller(owner).creator.createKit({
+      source: "alternative",
+      idea: returned[1]!,
+    });
+    expect(chosen).toMatchObject({
+      source: "alternative",
+      calendarIdeaId: null,
+      title: choices[1]!.title,
+      latestVersion: { status: "ready" },
+    });
+    expect(
+      await caller(owner).creator.createKit({
+        source: "alternative",
+        idea: returned[1]!,
+      })
+    ).toEqual(chosen);
+    const page = await caller(owner).creator.library({ limit: 1 });
+    expect(page.items[0]!.id).toBe(chosen.id);
+    expect(page.nextCursor).toBe(chosen.id);
+    const next = await caller(owner).creator.library({
+      limit: 1,
+      cursor: page.nextCursor!,
+    });
+    expect(next.items).toHaveLength(1);
+    expect(next.items[0]!.id).not.toBe(chosen.id);
+    expect(next.nextCursor).toBeNull();
+    expect(await database!.select().from(creatorCalendarIdeas)).toEqual(
+      beforeIdeas
+    );
+  });
+
+  it("retains exact earlier versions on new version failure, retries explicitly, and deduplicates new-version request keys", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const library = await caller(owner).creator.library({});
+    const kitId = library.items.find(kit => kit.source === "calendar")!.id;
+    const original = (
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.kitId, kitId))
+    )[0]!;
+    const key = randomUUID();
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(kitOutput("second"));
+    const second = await caller(owner).creator.newKitVersion({
+      kitId,
+      requestKey: key,
+    });
+    expect(second.versions.map(version => version.versionNumber)).toEqual([
+      2, 1,
+    ]);
+    expect(
+      await caller(owner).creator.newKitVersion({ kitId, requestKey: key })
+    ).toEqual(second);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorKitVersions)
+          .where(eq(creatorKitVersions.id, original.id))
+      )[0]
+    ).toEqual(original);
+    provider.requestOpenAiStructuredText.mockRejectedValueOnce(
+      new Error("private provider failure")
+    );
+    const failedKey = randomUUID();
+    const failed = await caller(owner).creator.newKitVersion({
+      kitId,
+      requestKey: failedKey,
+    });
+    expect(failed.latestVersion).toMatchObject({
+      versionNumber: 3,
+      status: "retry_needed",
+      errorCode: "generation_unavailable",
+    });
+    expect(failed.latestReadyVersion).toMatchObject({ versionNumber: 2 });
+    expect(failed.versions.slice(1)).toEqual(second.versions);
+    const calls = provider.requestOpenAiStructuredText.mock.calls.length;
+    expect(
+      await caller(owner).creator.newKitVersion({
+        kitId,
+        requestKey: failedKey,
+      })
+    ).toEqual(failed);
+    await expect(
+      caller(owner).creator.newKitVersion({ kitId, requestKey: randomUUID() })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(calls);
+    const readyRowBeforeRetry = (
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.id, second.versions[0]!.id))
+    )[0];
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      kitOutput("third retried")
+    );
+    const retried = await caller(owner).creator.retryKitVersion({
+      kitId,
+      versionId: failed.latestVersion!.id,
+    });
+    expect(retried.latestReadyVersion).toMatchObject({ versionNumber: 3 });
+    expect(retried.versions).toHaveLength(3);
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorKitVersions)
+          .where(eq(creatorKitVersions.id, second.versions[0]!.id))
+      )[0]
+    ).toEqual(readyRowBeforeRetry);
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorKitVersions)
+          .where(eq(creatorKitVersions.id, original.id))
+      )[0]
+    ).toEqual(original);
+    const otherKitId = library.items.find(kit => kit.id !== kitId)!.id;
+    await expect(
+      caller(owner).creator.newKitVersion({
+        kitId: otherKitId,
+        requestKey: key,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      caller(owner).creator.retryKitVersion({
+        kitId: otherKitId,
+        versionId: original.id,
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+  });
+
+  it("serializes concurrent initial kit and new-version calls without duplicate rows or extra provider calls", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    let release!: (value: string) => void;
+    provider.requestOpenAiStructuredText.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          release = resolve;
+        })
+    );
+    const source = {
+      source: "alternative" as const,
+      idea: alternative("Concurrent kit"),
+    };
+    const first = caller(owner).creator.createKit(source);
+    await vi.waitFor(() =>
+      expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1)
+    );
+    const pending = await caller(owner).creator.createKit(source);
+    expect(pending.latestVersion).toMatchObject({
+      status: "generating",
+      versionNumber: 1,
+    });
+    expect(pending.versions).toHaveLength(1);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    release(kitOutput("concurrent"));
+    expect((await first).latestVersion!.status).toBe("ready");
+    provider.requestOpenAiStructuredText.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          release = resolve;
+        })
+    );
+    const key = randomUUID();
+    const versionRequest = caller(owner).creator.newKitVersion({
+      kitId: pending.id,
+      requestKey: key,
+    });
+    await vi.waitFor(() =>
+      expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1)
+    );
+    const duplicate = await caller(owner).creator.newKitVersion({
+      kitId: pending.id,
+      requestKey: key,
+    });
+    expect(duplicate.latestVersion).toMatchObject({
+      status: "generating",
+      versionNumber: 2,
+    });
+    expect(duplicate.latestReadyVersion!.versionNumber).toBe(1);
+    await expect(
+      caller(owner).creator.newKitVersion({
+        kitId: pending.id,
+        requestKey: randomUUID(),
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    release(kitOutput("next concurrent"));
+    expect((await versionRequest).versions).toHaveLength(2);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+  });
+
+  it("requires explicit retry after expiry and fences late old workers from overwriting a newer ready version", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    let releaseOld!: (value: string) => void;
+    provider.requestOpenAiStructuredText.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          releaseOld = resolve;
+        })
+    );
+    const source = {
+      source: "alternative" as const,
+      idea: alternative("Expired kit generation"),
+    };
+    const oldRequest = caller(owner).creator.createKit(source);
+    await vi.waitFor(() =>
+      expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1)
+    );
+    const pending = await caller(owner).creator.createKit(source);
+    await database!
+      .update(creatorKitVersions)
+      .set({ leaseExpiresAt: new Date(Date.now() - 60_000) })
+      .where(eq(creatorKitVersions.id, pending.latestVersion!.id));
+    await caller(owner).creator.createKit(source);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      kitOutput("new worker")
+    );
+    const retry = await caller(owner).creator.retryKitVersion({
+      kitId: pending.id,
+      versionId: pending.latestVersion!.id,
+    });
+    expect(retry.latestVersion!.status).toBe("ready");
+    const stored = (
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.id, pending.latestVersion!.id))
+    )[0];
+    releaseOld(kitOutput("obsolete worker"));
+    expect(await oldRequest).toEqual(retry);
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorKitVersions)
+          .where(eq(creatorKitVersions.id, pending.latestVersion!.id))
+      )[0]
+    ).toEqual(stored);
+    expect(
+      await caller(owner).creator.retryKitVersion({
+        kitId: pending.id,
+        versionId: pending.latestVersion!.id,
+      })
+    ).toEqual(retry);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an initial failed kit in Library and does not automatically retry provider or alternative failures", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const source = {
+      source: "alternative" as const,
+      idea: alternative("Initial failure"),
+    };
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockRejectedValueOnce(new Error("private credentials error"));
+    const failed = await caller(owner).creator.createKit(source);
+    expect(failed.latestReadyVersion).toBeNull();
+    expect(failed.latestVersion!.status).toBe("retry_needed");
+    expect(await caller(owner).creator.createKit(source)).toEqual(failed);
+    expect(
+      (await caller(owner).creator.library({})).items.find(
+        item => item.id === failed.id
+      )!.latestVersion!.status
+    ).toBe("retry_needed");
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    const before = await database!.select().from(creatorKits);
+    provider.requestOpenAiStructuredText.mockRejectedValueOnce(
+      new Error("private provider error")
+    );
+    await expect(caller(owner).creator.alternatives({})).rejects.toThrow(
+      "Your Calendar has not changed"
+    );
+    expect(await database!.select().from(creatorKits)).toEqual(before);
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      kitOutput("initial retry")
+    );
+    expect(
+      (
+        await caller(owner).creator.retryKitVersion({
+          kitId: failed.id,
+          versionId: failed.latestVersion!.id,
+        })
+      ).latestReadyVersion!.versionNumber
+    ).toBe(1);
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+  });
+
+  it("preserves every seeded Business row through Creator setup, kit generation, version failures, and retry", async () => {
     const account = user(legacyOpenIds[0]!);
     const before = await snapshotLegacyRows();
     expect(before).toEqual(legacySnapshot);
     const businessContext = await caller(account).workspaces.context({
-      workspaceId: (await caller(account).workspaces.list()).find(row => row.kind === "business")!.id,
+      workspaceId: (await caller(account).workspaces.list()).find(
+        row => row.kind === "business"
+      )!.id,
       expectedKind: "business",
     });
-    expect(businessContext.profile.businessName).toBe("Legacy creator test studio 1");
+    expect(businessContext.profile.businessName).toBe(
+      "Legacy creator test studio 1"
+    );
     expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
   });
 });

@@ -151,6 +151,55 @@ export const creatorCalendarIdeas = mysqlTable("creator_calendar_ideas", {
   foreignKey({ name: "creator_idea_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
 ]);
 
+export const creatorKits = mysqlTable("creator_kits", {
+  id: int("id").autoincrement().primaryKey(),
+  workspaceId: int("workspaceId").notNull(),
+  userId: int("userId").notNull(),
+  source: mysqlEnum("source", ["calendar", "alternative"]).notNull(),
+  sourceKey: varchar("sourceKey", { length: 80 }).notNull(),
+  calendarIdeaId: int("calendarIdeaId"),
+  title: varchar("title", { length: 300 }).notNull(),
+  objective: varchar("objective", { length: 100 }).notNull(),
+  format: mysqlEnum("format", ["short_video_kit"]).notNull(),
+  brief: text("brief").notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, (table) => [
+  uniqueIndex("creator_kit_source_idx").on(table.workspaceId, table.sourceKey),
+  uniqueIndex("creator_kit_workspace_pair_idx").on(table.id, table.workspaceId),
+  index("creator_kit_owner_idx").on(table.workspaceId, table.userId, table.id),
+  foreignKey({ name: "creator_kit_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
+  foreignKey({ name: "creator_kit_user_fk", columns: [table.userId], foreignColumns: [users.id] }).onDelete("cascade"),
+  foreignKey({ name: "creator_kit_idea_fk", columns: [table.calendarIdeaId], foreignColumns: [creatorCalendarIdeas.id] }).onDelete("set null"),
+]);
+
+export const creatorKitVersions = mysqlTable("creator_kit_versions", {
+  id: int("id").autoincrement().primaryKey(),
+  kitId: int("kitId").notNull(),
+  workspaceId: int("workspaceId").notNull(),
+  versionNumber: int("versionNumber").notNull(),
+  requestKey: varchar("requestKey", { length: 80 }).notNull(),
+  status: mysqlEnum("status", creatorPlanStatusValues).notNull().default("generating"),
+  profileSnapshot: text("profileSnapshot").notNull(),
+  hook: text("hook"),
+  script: text("script"),
+  filmingGuidance: text("filmingGuidance"),
+  caption: text("caption"),
+  errorCode: varchar("errorCode", { length: 80 }),
+  generationToken: varchar("generationToken", { length: 36 }),
+  leaseExpiresAt: timestamp("leaseExpiresAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, (table) => [
+  uniqueIndex("creator_kit_version_idx").on(table.kitId, table.versionNumber),
+  uniqueIndex("creator_kit_request_idx").on(table.workspaceId, table.requestKey),
+  index("creator_kit_version_owner_idx").on(table.workspaceId, table.kitId, table.status),
+  foreignKey({ name: "creator_version_kit_workspace_fk", columns: [table.kitId, table.workspaceId], foreignColumns: [creatorKits.id, creatorKits.workspaceId] }).onDelete("cascade"),
+]);
+
+export type CreatorKit = typeof creatorKits.$inferSelect;
+export type CreatorKitVersion = typeof creatorKitVersions.$inferSelect;
+
 export const contentFormatValues = ["caption", "carousel", "tip", "promo", "story"] as const;
 export const contentStatusValues = ["planned", "completed"] as const;
 export const contentEntryTypeValues = ["calendar", "product_education"] as const;

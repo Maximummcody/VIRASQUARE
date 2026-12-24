@@ -12,6 +12,8 @@ function Router() {
   return (
     <Switch>
       <Route path={"/"} component={Home} />
+      <Route path={"/creator"} component={Home} />
+      <Route path={"/creator/calendar"} component={Home} />
       <Route path={"/design-proof/navy/products"} component={DesignProof} />
       <Route path={"/design-proof/navy"} component={DesignProof} />
       <Route path={"/404"} component={NotFound} />

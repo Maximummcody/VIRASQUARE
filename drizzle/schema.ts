@@ -83,6 +83,74 @@ export type WorkspaceKind = typeof workspaceKindValues[number];
 export type Workspace = typeof workspaces.$inferSelect;
 export type InsertWorkspace = typeof workspaces.$inferInsert;
 
+export const creatorOnboardingStatusValues = ["in_progress", "completed"] as const;
+export const creatorPlanStatusValues = ["generating", "ready", "retry_needed"] as const;
+export const creatorShowUpModeValues = ["on_camera", "voiceover_faceless", "hands_on", "screen_based", "text_led", "undecided"] as const;
+export const creatorFormatValues = ["short_video_kit", "carousel_kit"] as const;
+export type CreatorShowUpMode = typeof creatorShowUpModeValues[number];
+export type CreatorFormat = typeof creatorFormatValues[number];
+
+export const creatorProfiles = mysqlTable("creator_profiles", {
+  workspaceId: int("workspaceId").primaryKey(),
+  onboardingStatus: mysqlEnum("onboardingStatus", creatorOnboardingStatusValues).notNull().default("in_progress"),
+  onboardingStep: int("onboardingStep").notNull().default(0),
+  revision: int("revision").notNull().default(0),
+  niche: varchar("niche", { length: 240 }),
+  intendedAudience: text("intendedAudience"),
+  creatorGoal: varchar("creatorGoal", { length: 500 }),
+  showUpModes: text("showUpModes"),
+  preferredFormats: text("preferredFormats"),
+  creationDays: text("creationDays"),
+  weeklyContentGoal: int("weeklyContentGoal"),
+  weeklyPublishingGoal: int("weeklyPublishingGoal"),
+  platformPreferences: text("platformPreferences"),
+  languagePreference: varchar("languagePreference", { length: 100 }),
+  styleNotes: text("styleNotes"),
+  initialWeekStart: varchar("initialWeekStart", { length: 10 }),
+  completedAt: timestamp("completedAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, (table) => [
+  foreignKey({ name: "creator_profile_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
+]);
+
+export const creatorPlanWeeks = mysqlTable("creator_plan_weeks", {
+  id: int("id").autoincrement().primaryKey(),
+  workspaceId: int("workspaceId").notNull(),
+  weekStart: varchar("weekStart", { length: 10 }).notNull(),
+  status: mysqlEnum("status", creatorPlanStatusValues).notNull().default("generating"),
+  expectedItemCount: int("expectedItemCount").notNull(),
+  errorCode: varchar("errorCode", { length: 80 }),
+  generationToken: varchar("generationToken", { length: 36 }),
+  leaseExpiresAt: timestamp("leaseExpiresAt"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, (table) => [
+  uniqueIndex("creator_plan_week_unique_idx").on(table.workspaceId, table.weekStart),
+  index("creator_plan_week_status_idx").on(table.workspaceId, table.status),
+  foreignKey({ name: "creator_plan_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
+]);
+
+export const creatorCalendarIdeas = mysqlTable("creator_calendar_ideas", {
+  id: int("id").autoincrement().primaryKey(),
+  planWeekId: int("planWeekId").notNull(),
+  workspaceId: int("workspaceId").notNull(),
+  slotNumber: int("slotNumber").notNull(),
+  creationDate: varchar("creationDate", { length: 10 }).notNull(),
+  title: varchar("title", { length: 300 }).notNull(),
+  objective: varchar("objective", { length: 100 }),
+  format: mysqlEnum("format", creatorFormatValues).notNull(),
+  brief: text("brief").notNull(),
+  status: mysqlEnum("status", ["planned", "completed", "dismissed"]).notNull().default("planned"),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+}, (table) => [
+  uniqueIndex("creator_calendar_plan_slot_idx").on(table.planWeekId, table.slotNumber),
+  index("creator_calendar_workspace_date_idx").on(table.workspaceId, table.creationDate),
+  foreignKey({ name: "creator_idea_plan_fk", columns: [table.planWeekId], foreignColumns: [creatorPlanWeeks.id] }).onDelete("cascade"),
+  foreignKey({ name: "creator_idea_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
+]);
+
 export const contentFormatValues = ["caption", "carousel", "tip", "promo", "story"] as const;
 export const contentStatusValues = ["planned", "completed"] as const;
 export const contentEntryTypeValues = ["calendar", "product_education"] as const;
@@ -288,6 +356,12 @@ export const productSellingPackages = mysqlTable("product_selling_packages", {
 
 export type BusinessProfile = typeof businessProfiles.$inferSelect;
 export type InsertBusinessProfile = typeof businessProfiles.$inferInsert;
+export type CreatorProfile = typeof creatorProfiles.$inferSelect;
+export type InsertCreatorProfile = typeof creatorProfiles.$inferInsert;
+export type CreatorPlanWeek = typeof creatorPlanWeeks.$inferSelect;
+export type InsertCreatorPlanWeek = typeof creatorPlanWeeks.$inferInsert;
+export type CreatorCalendarIdea = typeof creatorCalendarIdeas.$inferSelect;
+export type InsertCreatorCalendarIdea = typeof creatorCalendarIdeas.$inferInsert;
 export type ContentItem = typeof contentItems.$inferSelect;
 export type InsertContentItem = typeof contentItems.$inferInsert;
 export type ContentActivityEvent = typeof contentActivityEvents.$inferSelect;

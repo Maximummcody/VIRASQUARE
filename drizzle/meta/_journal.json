@@ -134,6 +134,13 @@
       "when": 1798124251671,
       "tag": "0018_workspace_foundation",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "5",
+      "when": 1798129917096,
+      "tag": "0019_creator_onboarding_plans",
+      "breakpoints": true
     }
   ]
 }

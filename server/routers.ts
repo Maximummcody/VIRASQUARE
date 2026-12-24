@@ -4,6 +4,7 @@ import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router } from "./_core/trpc";
 import { viraSquareRouter } from "./routers/virasquare";
 import { workspaceRouter } from "./routers/workspaces";
+import { creatorRouter } from "./routers/creator";
 
 export const appRouter = router({
   system: systemRouter,
@@ -17,6 +18,7 @@ export const appRouter = router({
   }),
   virasquare: viraSquareRouter,
   workspaces: workspaceRouter,
+  creator: creatorRouter,
 });
 
 export type AppRouter = typeof appRouter;

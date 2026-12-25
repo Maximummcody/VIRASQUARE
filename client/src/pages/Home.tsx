@@ -52,7 +52,7 @@ export default function Home() {
   const summaries = trpc.workspaces.summaries.useQuery(undefined, { enabled: isAuthenticated && !profile.data?.isOnboarded && !editing, retry: false });
   if (loading) return <Loading />;
   if (!isAuthenticated) return <Landing />;
-  if (location === "/creator" || location === "/creator/calendar" || location === "/creator/library" || location === "/creator/ideas" || /^\/creator\/kit\/\d+\/?$/.test(location)) return <CreatorWorkspace calendar={location === "/creator/calendar"} />;
+  if (location === "/creator" || location === "/creator/calendar" || location === "/creator/library" || location === "/creator/ideas" || location === "/creator/signals" || /^\/creator\/kit\/\d+\/?$/.test(location)) return <CreatorWorkspace calendar={location === "/creator/calendar"} />;
   if (profile.isLoading) return <Loading />;
   // Keep returning Business users on the established shell regardless of workspace API availability.
   if (profile.data?.isOnboarded) {

@@ -16,6 +16,7 @@ function Router() {
       <Route path={"/creator/calendar"} component={Home} />
       <Route path={"/creator/library"} component={Home} />
       <Route path={"/creator/ideas"} component={Home} />
+      <Route path={"/creator/signals"} component={Home} />
       <Route path={"/creator/kit/:id"} component={Home} />
       <Route path={"/design-proof/navy/products"} component={DesignProof} />
       <Route path={"/design-proof/navy"} component={DesignProof} />

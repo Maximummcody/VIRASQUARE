@@ -47,6 +47,13 @@ const mocks = vi.hoisted(() => ({
     data: { items: [] as any[], nextCursor: null as number | null },
     refetch: () => Promise.resolve(undefined),
   },
+  audienceSignals: {
+    isLoading: false,
+    isError: false,
+    error: undefined as { message: string } | undefined,
+    data: { items: [] as any[], nextCursor: null as number | null },
+    refetch: () => Promise.resolve(undefined),
+  },
   creatorKit: {
     isLoading: false,
     isError: false,
@@ -77,6 +84,7 @@ vi.mock("@/lib/trpc", () => {
       library: { invalidate: noop },
       kit: { invalidate: noop },
       ideaBank: { list: { invalidate: noop } },
+      audienceSignals: { list: { invalidate: noop } },
     },
     workspaces: { summaries: { invalidate: noop } },
     virasquare: {
@@ -121,6 +129,18 @@ vi.mock("@/lib/trpc", () => {
           develop: { useMutation: mutation },
           selectDeveloped: { useMutation: mutation },
           refineDeveloped: { useMutation: mutation },
+        },
+        audienceSignals: {
+          list: {
+            useQuery: (...args: unknown[]) => {
+              record("creator.audienceSignals.list", args);
+              return mocks.audienceSignals;
+            },
+          },
+          save: { useMutation: mutation },
+          update: { useMutation: mutation },
+          setStatus: { useMutation: mutation },
+          delete: { useMutation: mutation },
         },
         library: {
           useQuery: (...args: unknown[]) => {
@@ -304,6 +324,10 @@ beforeEach(() => {
   mocks.ideaBank.isError = false;
   mocks.ideaBank.error = undefined;
   mocks.ideaBank.data = { items: [], nextCursor: null };
+  mocks.audienceSignals.isLoading = false;
+  mocks.audienceSignals.isError = false;
+  mocks.audienceSignals.error = undefined;
+  mocks.audienceSignals.data = { items: [], nextCursor: null };
   mocks.creatorKit.isLoading = false;
   mocks.creatorKit.isError = false;
   mocks.creatorKit.error = undefined;
@@ -458,6 +482,55 @@ describe("Creator and workspace UI regressions", () => {
     expect(buttonLabels(markup)).toContain("Develop with ViraSquare");
     expect(
       buttonLabels(markup).some(label => /Create.*kit|Open kit/i.test(label))
+    ).toBe(false);
+  });
+
+  it("opens Audience Signals in the authenticated Creator gate with manual privacy guidance", async () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/signals";
+    const markup = await renderHomeAfterLazyChildren(React.createElement(Home));
+    expect(markup).toMatch(/Audience Signals/i);
+    expect(markup).not.toContain("BUSINESS_WORKSPACE_SHELL");
+    expect(markup).toMatch(/summar/i);
+    expect(markup).toMatch(/identif|handles|names/i);
+    expect(
+      mocks.calls.some(call => call.key === "creator.audienceSignals.list")
+    ).toBe(true);
+    expect(mocks.calls.some(call => call.key === "creator.library")).toBe(
+      false
+    );
+    expect(
+      buttonLabels(markup).some(label => /publish|collect|import/i.test(label))
+    ).toBe(false);
+  });
+
+  it("renders an owned manual signal with reversible management and a separate delete action", () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/signals";
+    mocks.audienceSignals.data = {
+      items: [
+        {
+          id: 84,
+          workspaceId: 12,
+          summary: "Viewers asked for a clear mug-care checklist.",
+          category: "question",
+          observationDate: "2026-12-20",
+          status: "active",
+          revision: 0,
+          createdAt: "2026-12-24T10:00:00.000Z",
+          updatedAt: "2026-12-24T10:00:00.000Z",
+        },
+      ],
+      nextCursor: null,
+    };
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+    expect(markup).toContain("Viewers asked for a clear mug-care checklist.");
+    const labels = buttonLabels(markup);
+    expect(labels.some(label => /^Edit$/i.test(label))).toBe(true);
+    expect(labels.some(label => /^Archive$/i.test(label))).toBe(true);
+    expect(labels.some(label => /Delete/i.test(label))).toBe(true);
+    expect(
+      labels.some(label => /Create.*kit|Develop|publish/i.test(label))
     ).toBe(false);
   });
 

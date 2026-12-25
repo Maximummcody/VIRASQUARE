@@ -26,6 +26,7 @@ import {
   contentActivityEvents,
   contentItems,
   creatorCalendarIdeas,
+  creatorAudienceSignals,
   creatorIdeaBank,
   creatorPlanWeeks,
   creatorProfiles,
@@ -436,16 +437,16 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     };
     const throughLegacySchema = journal.entries.filter(entry => entry.idx < 18);
     const throughIdeaBank = journal.entries.filter(entry => entry.idx <= 22);
-    const fullChain = journal.entries.filter(entry => entry.idx <= 23);
+    const fullChain = journal.entries.filter(entry => entry.idx <= 24);
     if (
       throughLegacySchema.length !== 18 ||
       throughIdeaBank.length !== 23 ||
       throughIdeaBank.at(-1)?.tag !== "0022_creator_idea_bank" ||
-      fullChain.length !== 24 ||
-      fullChain.at(-1)?.tag !== "0023_creator_idea_development"
+      fullChain.length !== 25 ||
+      fullChain.at(-1)?.tag !== "0024_creator_audience_signals"
     ) {
       throw new Error(
-        "Expected the complete migration chain from 0000 through 0023."
+        "Expected the complete migration chain from 0000 through 0024."
       );
     }
 
@@ -2927,6 +2928,7 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       ideaId: number;
       expectedRevision: number;
       format: "short_video_kit" | "carousel_kit";
+      signalIds?: number[];
     }): Promise<{
       fit: "ready" | "needs_clarification" | "not_suitable";
       explanation: string;
@@ -3400,5 +3402,652 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       } as never)
     ).rejects.toMatchObject({ code: "BAD_REQUEST" });
     expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+  });
+
+  type AudienceSignal = {
+    id: number;
+    workspaceId: number;
+    summary: string;
+    category: "question" | "comment" | "poll" | "conversation" | "other";
+    observationDate: string | null;
+    status: "active" | "archived";
+    revision: number;
+    createdAt: Date;
+    updatedAt: Date;
+    alreadySaved?: boolean;
+  };
+  type AudienceSignalApi = {
+    list(input?: {
+      status?: "active" | "archived";
+      search?: string;
+      category?: AudienceSignal["category"];
+      limit?: number;
+      cursor?: number;
+    }): Promise<{ items: AudienceSignal[]; nextCursor: number | null }>;
+    save(input: {
+      summary: string;
+      category: AudienceSignal["category"];
+      observationDate?: string | null;
+      requestKey: string;
+    }): Promise<AudienceSignal>;
+    update(input: {
+      signalId: number;
+      expectedRevision: number;
+      summary: string;
+      category: AudienceSignal["category"];
+      observationDate?: string | null;
+    }): Promise<AudienceSignal>;
+    setStatus(input: {
+      signalId: number;
+      expectedRevision: number;
+      status: AudienceSignal["status"];
+    }): Promise<AudienceSignal>;
+    delete(input: {
+      signalId: number;
+      expectedRevision: number;
+      confirm: true;
+    }): Promise<unknown>;
+  };
+  const signalsFor = (account: User | null) =>
+    (
+      caller(account).creator as unknown as {
+        audienceSignals: AudienceSignalApi;
+      }
+    ).audienceSignals;
+
+  it("saves, retries, edits, archives, restores, and confirms physical deletion without AI or unrelated Creator/Business writes", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const api = signalsFor(owner);
+    const beforeCalendar = await database!.select().from(creatorCalendarIdeas);
+    const beforeBank = await database!.select().from(creatorIdeaBank);
+    const beforeKits = await database!.select().from(creatorKits);
+    const beforeVersions = await database!.select().from(creatorKitVersions);
+    provider.requestOpenAiStructuredText.mockReset();
+
+    const requestKey = randomUUID();
+    const input = {
+      summary: "Several people asked how to dry a handmade mug fully.",
+      category: "question" as const,
+      observationDate: "2024-02-29",
+      requestKey,
+    };
+    const saved = await api.save(input);
+    expect(saved).toMatchObject({
+      summary: input.summary,
+      category: input.category,
+      observationDate: input.observationDate,
+      status: "active",
+      revision: 0,
+      alreadySaved: false,
+    });
+    expect(saved).not.toHaveProperty("requestKey");
+    expect(saved).not.toHaveProperty("creationHash");
+    expect(
+      await api.list({
+        search: "Several people asked how to dry a handmade mug fully.",
+      })
+    ).toMatchObject({
+      items: [expect.objectContaining({ id: saved.id, status: "active" })],
+      nextCursor: null,
+    });
+    expect(await api.save(input)).toMatchObject({
+      ...saved,
+      alreadySaved: true,
+    });
+    await expect(
+      api.save({
+        ...input,
+        summary: "A different summary under the same UUID.",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const [privateRow] = await database!
+      .select()
+      .from(creatorAudienceSignals)
+      .where(eq(creatorAudienceSignals.id, saved.id));
+    expect(privateRow).toMatchObject({
+      requestKey,
+      creationHash: expect.any(String),
+    });
+
+    const edited = await api.update({
+      signalId: saved.id,
+      expectedRevision: saved.revision,
+      summary: "Several people also asked about a gentle drying routine.",
+      category: "conversation",
+      observationDate: null,
+    });
+    expect(edited).toMatchObject({
+      id: saved.id,
+      revision: saved.revision + 1,
+      category: "conversation",
+      observationDate: null,
+      status: "active",
+    });
+    await expect(
+      api.update({
+        signalId: saved.id,
+        expectedRevision: saved.revision,
+        summary: input.summary,
+        category: input.category,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    const archived = await api.setStatus({
+      signalId: edited.id,
+      expectedRevision: edited.revision,
+      status: "archived",
+    });
+    expect(archived).toMatchObject({
+      status: "archived",
+      revision: edited.revision + 1,
+    });
+    await expect(
+      api.update({
+        signalId: archived.id,
+        expectedRevision: archived.revision,
+        summary: "Archived signals are not editable.",
+        category: "other",
+      })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    const restored = await api.setStatus({
+      signalId: archived.id,
+      expectedRevision: archived.revision,
+      status: "active",
+    });
+    expect(restored).toMatchObject({
+      status: "active",
+      revision: archived.revision + 1,
+    });
+
+    await expect(
+      api.delete({
+        signalId: restored.id,
+        expectedRevision: restored.revision,
+        confirm: false,
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      api.delete({
+        signalId: restored.id,
+        expectedRevision: archived.revision,
+        confirm: true,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await api.delete({
+      signalId: restored.id,
+      expectedRevision: restored.revision,
+      confirm: true,
+    });
+    expect(
+      await database!
+        .select()
+        .from(creatorAudienceSignals)
+        .where(eq(creatorAudienceSignals.id, restored.id))
+    ).toEqual([]);
+    expect(await database!.select().from(creatorCalendarIdeas)).toEqual(
+      beforeCalendar
+    );
+    expect(await database!.select().from(creatorIdeaBank)).toEqual(beforeBank);
+    expect(await database!.select().from(creatorKits)).toEqual(beforeKits);
+    expect(await database!.select().from(creatorKitVersions)).toEqual(
+      beforeVersions
+    );
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates concurrent signal saves and composes literal Unicode search, category/status filters, and descending cursor pages", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const foreign = user(creatorOnlyOpenIds[2]!);
+    const token = `g7-${randomUUID().slice(0, 8)}`;
+    const api = signalsFor(owner);
+    const entries = [
+      {
+        summary: `${token}% café`,
+        category: "question" as const,
+        observationDate: "2025-01-02",
+      },
+      {
+        summary: `${token}_ second note`,
+        category: "poll" as const,
+        observationDate: null,
+      },
+      {
+        summary: `${token} third note`,
+        category: "question" as const,
+        observationDate: null,
+      },
+    ];
+    provider.requestOpenAiStructuredText.mockReset();
+    const concurrentKey = randomUUID();
+    const saveFirst = () =>
+      api.save({ ...entries[0]!, requestKey: concurrentKey });
+    const [duplicateA, duplicateB] = await Promise.all([
+      saveFirst(),
+      saveFirst(),
+    ]);
+    expect(duplicateA.id).toBe(duplicateB.id);
+    expect([duplicateA.alreadySaved, duplicateB.alreadySaved].sort()).toEqual([
+      false,
+      true,
+    ]);
+    const saved = [duplicateA];
+    for (const entry of entries.slice(1))
+      saved.push(await api.save({ ...entry, requestKey: randomUUID() }));
+    await signalsFor(foreign).save({
+      summary: `${token}% foreign owner`,
+      category: "question",
+      requestKey: randomUUID(),
+    });
+
+    expect(
+      (await api.list({ status: "active", search: `${token}%` })).items.map(
+        item => item.id
+      )
+    ).toEqual([saved[0]!.id]);
+    expect(
+      (await api.list({ status: "active", search: `${token}_` })).items.map(
+        item => item.id
+      )
+    ).toEqual([saved[1]!.id]);
+    expect(
+      (await api.list({ status: "active", search: "café" })).items.map(
+        item => item.id
+      )
+    ).toEqual([saved[0]!.id]);
+    expect(
+      (
+        await api.list({
+          status: "active",
+          search: `${token}%`,
+          category: "question",
+        })
+      ).items.map(item => item.id)
+    ).toContain(saved[0]!.id);
+    const page = await api.list({ status: "active", search: token, limit: 2 });
+    expect(page.items.map(item => item.id)).toEqual(
+      saved
+        .map(item => item.id)
+        .sort((a, b) => b - a)
+        .slice(0, 2)
+    );
+    expect(page.nextCursor).toBe(page.items[1]!.id);
+    const next = await api.list({
+      status: "active",
+      search: token,
+      limit: 2,
+      cursor: page.nextCursor!,
+    });
+    expect(next.items.map(item => item.id)).toEqual([saved[0]!.id]);
+    expect(next.nextCursor).toBeNull();
+    const archived = await api.setStatus({
+      signalId: saved[2]!.id,
+      expectedRevision: saved[2]!.revision,
+      status: "archived",
+    });
+    expect(
+      (
+        await api.list({
+          status: "archived",
+          search: token,
+          category: "question",
+        })
+      ).items.map(item => item.id)
+    ).toEqual([archived.id]);
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+  });
+
+  it("validates privacy-sensitive summaries, real dates, strict fields, and ownership for ordinary users and admins", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const foreign = user(creatorOnlyOpenIds[2]!);
+    const adminCandidate = user(creatorOnlyOpenIds[2]!);
+    const api = signalsFor(owner);
+    provider.requestOpenAiStructuredText.mockReset();
+
+    const invalidSummaries = [
+      " ",
+      "x".repeat(601),
+      "See https://example.test/note for details",
+      "Follow @ceramicsclub for more",
+      "Email alex@example.test with questions",
+      "Call +1 555 123 4567 for details",
+      "TRANSCRIPT: I asked about the mug",
+      "First paragraph\nSecond paragraph",
+    ];
+    for (const summary of invalidSummaries)
+      await expect(
+        api.save({ summary, category: "question", requestKey: randomUUID() })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      api.save({
+        summary: "Invalid source category.",
+        category: "unknown",
+        requestKey: randomUUID(),
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      api.save({
+        summary: "Invalid retry key.",
+        category: "question",
+        requestKey: "not-a-uuid",
+      })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    for (const observationDate of [
+      "2025-02-29",
+      "2024-2-09",
+      "2024-02-30",
+      "not-a-date",
+    ])
+      await expect(
+        api.save({
+          summary: "People asked about mug care.",
+          category: "question",
+          observationDate,
+          requestKey: randomUUID(),
+        })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+
+    const validLong = await api.save({
+      summary: "a".repeat(600),
+      category: "other",
+      observationDate: "2024-02-29",
+      requestKey: randomUUID(),
+    });
+    expect(validLong.summary).toHaveLength(600);
+    const foreignRow = await signalsFor(foreign).save({
+      summary: "A private foreign note about drying mugs.",
+      category: "comment",
+      requestKey: randomUUID(),
+    });
+    await expect(
+      signalsFor(null).list({ status: "active" })
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(
+      signalsFor(null).save({
+        summary: "Unauthenticated note",
+        category: "other",
+        requestKey: randomUUID(),
+      })
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(
+      api.update({
+        signalId: foreignRow.id,
+        expectedRevision: foreignRow.revision,
+        summary: "A foreign row cannot be changed.",
+        category: "other",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      api.delete({
+        signalId: foreignRow.id,
+        expectedRevision: foreignRow.revision,
+        confirm: true,
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await database!
+      .update(users)
+      .set({ role: "admin" })
+      .where(eq(users.id, adminCandidate.id));
+    const [adminAccount] = await database!
+      .select()
+      .from(users)
+      .where(eq(users.id, adminCandidate.id));
+    await expect(
+      signalsFor(adminAccount!).setStatus({
+        signalId: validLong.id,
+        expectedRevision: validLong.revision,
+        status: "archived",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await database!
+      .update(users)
+      .set({ role: "user" })
+      .where(eq(users.id, adminCandidate.id));
+    await expect(
+      api.save({
+        summary: "Strict extra field",
+        category: "other",
+        requestKey: randomUUID(),
+        userId: adminCandidate.id,
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      api.list({ status: "active", search: "x".repeat(201) })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      api.list({ status: "active", limit: 51 })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      api.list({
+        status: "active",
+        workspaceId: validLong.workspaceId,
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    const businessOnlyOpenId = `creator-g7-business-only-${randomUUID()}`;
+    await database!.insert(users).values({
+      openId: businessOnlyOpenId,
+      name: "G7 Business-only test account",
+      email: `${businessOnlyOpenId}@example.test`,
+      role: "user",
+      createdAt: fixedTime,
+      updatedAt: fixedTime,
+      lastSignedIn: fixedTime,
+    });
+    const [businessOnly] = await database!
+      .select()
+      .from(users)
+      .where(eq(users.openId, businessOnlyOpenId));
+    await caller(businessOnly!).workspaces.chooseSetup({ choice: "business" });
+    await expect(
+      signalsFor(businessOnly!).list({ status: "active" })
+    ).rejects.toMatchObject({
+      code: "NOT_FOUND",
+    });
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+  });
+
+  it("validates selected active signal IDs before provider spend and keeps signal data out of saved ideas, kits, and immutable versions", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const foreign = user(creatorOnlyOpenIds[2]!);
+    const procedures = developmentFor(owner);
+    const api = signalsFor(owner);
+    const thought = await procedures.saveThought({
+      thought: `signal-development-${randomUUID()}: people ask about letting a handmade mug dry.`,
+      requestKey: randomUUID(),
+    });
+    const chosen = await api.save({
+      summary: "Several people asked for a simple, gentle drying routine.",
+      category: "question",
+      observationDate: "2025-06-01",
+      requestKey: randomUUID(),
+    });
+    const extra = await api.save({
+      summary: "A poll response mentioned limited shelf space.",
+      category: "poll",
+      requestKey: randomUUID(),
+    });
+    const third = await api.save({
+      summary: "A conversation included interest in careful handling.",
+      category: "conversation",
+      requestKey: randomUUID(),
+    });
+    const foreignSignal = await signalsFor(foreign).save({
+      summary: "Foreign user's private note.",
+      category: "comment",
+      requestKey: randomUUID(),
+    });
+    const archived = await api.setStatus({
+      signalId: third.id,
+      expectedRevision: third.revision,
+      status: "archived",
+    });
+    const deleted = await api.save({
+      summary: "A note removed before development.",
+      category: "other",
+      requestKey: randomUUID(),
+    });
+    await api.delete({
+      signalId: deleted.id,
+      expectedRevision: deleted.revision,
+      confirm: true,
+    });
+
+    provider.requestOpenAiStructuredText.mockReset();
+    for (const [signalIds, code] of [
+      [[chosen.id, extra.id, third.id, foreignSignal.id], "BAD_REQUEST"],
+      [[chosen.id, chosen.id], "BAD_REQUEST"],
+      [[foreignSignal.id], "NOT_FOUND"],
+      [[archived.id], "PRECONDITION_FAILED"],
+      [[deleted.id], "NOT_FOUND"],
+    ]) {
+      await expect(
+        procedures.develop({
+          ideaId: thought.id,
+          expectedRevision: thought.revision,
+          format: "short_video_kit",
+          signalIds: signalIds as number[],
+        })
+      ).rejects.toMatchObject({ code });
+      expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+    }
+    await expect(
+      procedures.develop({
+        ideaId: thought.id,
+        expectedRevision: thought.revision,
+        format: "short_video_kit",
+        signalIds: [chosen.id],
+        userId: owner.id,
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      developmentResponse()
+    );
+    const selected = await procedures.develop({
+      ideaId: thought.id,
+      expectedRevision: thought.revision,
+      format: "short_video_kit",
+      signalIds: [extra.id, chosen.id],
+    });
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    const request = provider.requestOpenAiStructuredText.mock.calls[0]![0] as {
+      messages: Array<{ content: string }>;
+    };
+    const userPrompt = request.messages[1]!.content;
+    const payloadStart = userPrompt.indexOf("\n") + 1;
+    const payloadEnd = userPrompt.indexOf("\n\nEvaluate");
+    const payload = JSON.parse(userPrompt.slice(payloadStart, payloadEnd)) as {
+      audienceSignals: Array<Record<string, unknown>>;
+    };
+    expect(payload.audienceSignals).toEqual([
+      {
+        summary: chosen.summary,
+        category: chosen.category,
+        observationDate: chosen.observationDate,
+      },
+      {
+        summary: extra.summary,
+        category: extra.category,
+        observationDate: extra.observationDate,
+      },
+    ]);
+    expect(
+      payload.audienceSignals.map(signal => Object.keys(signal).sort())
+    ).toEqual([
+      ["category", "observationDate", "summary"],
+      ["category", "observationDate", "summary"],
+    ]);
+
+    const noSignalThought = await procedures.saveThought({
+      thought: "A no-signal development request uses the G6 path.",
+      requestKey: randomUUID(),
+    });
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      developmentResponse()
+    );
+    await procedures.develop({
+      ideaId: noSignalThought.id,
+      expectedRevision: noSignalThought.revision,
+      format: "short_video_kit",
+    });
+    const noSignalRequest = provider.requestOpenAiStructuredText.mock
+      .calls[1]![0] as { messages: Array<{ content: string }> };
+    const noSignalPrompt = noSignalRequest.messages[1]!.content;
+    const noSignalStart = noSignalPrompt.indexOf("\n") + 1;
+    const noSignalEnd = noSignalPrompt.indexOf("\n\nEvaluate");
+    const noSignalPayload = JSON.parse(
+      noSignalPrompt.slice(noSignalStart, noSignalEnd)
+    ) as Record<string, unknown>;
+    expect(noSignalPayload).not.toHaveProperty("audienceSignals");
+    expect(Object.keys(noSignalPayload).sort()).toEqual([
+      "profile",
+      "requestedFormat",
+      "thought",
+    ]);
+
+    const selectedIdea = await procedures.selectDeveloped({
+      thoughtId: thought.id,
+      expectedRevision: thought.revision,
+      idea: selected.ideas[0]!,
+      requestKey: randomUUID(),
+      selectionProof: selected.selectionProofs[0]!,
+    });
+    expect(selectedIdea).not.toHaveProperty("signalIds");
+    expect(selectedIdea).not.toHaveProperty("audienceSignals");
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      kitOutput("signal selected")
+    );
+    const kit = await caller(owner).creator.createKit({
+      source: "idea_bank",
+      ideaId: selectedIdea.id,
+      expectedRevision: selectedIdea.revision,
+    });
+    const kitRows = await database!
+      .select()
+      .from(creatorKits)
+      .where(eq(creatorKits.id, kit.id));
+    const versionRows = await database!
+      .select()
+      .from(creatorKitVersions)
+      .where(eq(creatorKitVersions.kitId, kit.id));
+    for (const row of [selectedIdea, ...kitRows, ...versionRows]) {
+      expect(Object.keys(row).some(key => /signal/i.test(key))).toBe(false);
+    }
+    const ideaBeforeDelete = await database!
+      .select()
+      .from(creatorIdeaBank)
+      .where(eq(creatorIdeaBank.id, selectedIdea.id));
+    const kitBeforeDelete = await database!
+      .select()
+      .from(creatorKits)
+      .where(eq(creatorKits.id, kit.id));
+    const versionsBeforeDelete = await database!
+      .select()
+      .from(creatorKitVersions)
+      .where(eq(creatorKitVersions.kitId, kit.id));
+    await api.delete({
+      signalId: chosen.id,
+      expectedRevision: chosen.revision,
+      confirm: true,
+    });
+    expect(
+      await database!
+        .select()
+        .from(creatorIdeaBank)
+        .where(eq(creatorIdeaBank.id, selectedIdea.id))
+    ).toEqual(ideaBeforeDelete);
+    expect(
+      await database!
+        .select()
+        .from(creatorKits)
+        .where(eq(creatorKits.id, kit.id))
+    ).toEqual(kitBeforeDelete);
+    expect(
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.kitId, kit.id))
+    ).toEqual(versionsBeforeDelete);
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
   });
 });

@@ -25,6 +25,7 @@ import { ViraSquareLogo } from "@/components/ViraSquareLogo";
 import { HeaderWorkspaceSwitcher } from "@/components/WorkspaceSelector";
 import { CreatorKits } from "@/components/CreatorKits";
 import { CreatorIdeaBank } from "@/components/CreatorIdeaBank";
+import { CreatorAudienceSignals } from "@/components/CreatorAudienceSignals";
 import type {
   creatorFormatValues,
   creatorShowUpModeValues,
@@ -1527,6 +1528,7 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
   );
   const isLibrary = location === "/creator/library";
   const isIdeaBank = location === "/creator/ideas";
+  const isAudienceSignals = location === "/creator/signals";
   const detailMatch = location.match(/^\/creator\/kit\/(\d+)\/?$/);
   const detailKitId = detailMatch ? Number(detailMatch[1]) : undefined;
   const isCalendar = calendar || location === "/creator/calendar";
@@ -1553,6 +1555,7 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
                   !isCalendar &&
                     !isLibrary &&
                     !isIdeaBank &&
+                    !isAudienceSignals &&
                     detailKitId === undefined
                     ? "bg-[#173B79] text-white"
                     : "text-[#52627A] hover:bg-[#F1F5FA]"
@@ -1600,11 +1603,25 @@ export function CreatorWorkspace({ calendar = false }: { calendar?: boolean }) {
                 <Lightbulb className="h-4 w-4" />
                 Idea Bank
               </button>
+              <button
+                type="button"
+                onClick={() => setLocation("/creator/signals")}
+                className={cn(
+                  "flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold",
+                  isAudienceSignals
+                    ? "bg-[#173B79] text-white"
+                    : "text-[#52627A] hover:bg-[#F1F5FA]"
+                )}
+              >
+                Audience Signals
+              </button>
             </nav>
             <HeaderWorkspaceSwitcher />
           </div>
         </header>
-        {isIdeaBank ? (
+        {isAudienceSignals ? (
+          <CreatorAudienceSignals />
+        ) : isIdeaBank ? (
           <CreatorIdeaBank
             preferredFormats={profile.data.preferredFormats ?? []}
           />

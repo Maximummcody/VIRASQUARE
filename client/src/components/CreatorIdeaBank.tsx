@@ -1,6 +1,7 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { CreatorAudienceSignalPicker } from "@/components/CreatorAudienceSignalPicker";
 import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 import {
@@ -116,9 +117,12 @@ export function CreatorIdeaBank({
     null
   );
   const [developFormat, setDevelopFormat] = useState<IdeaFormat | "">("");
+  const [selectedSignalIds, setSelectedSignalIds] = useState<number[]>([]);
   const [developResult, setDevelopResult] = useState<{
     thoughtId: number;
     revision: number;
+    format: IdeaFormat;
+    signalIds: number[];
     response: DevelopResponse;
   } | null>(null);
   const [refinementPreview, setRefinementPreview] = useState<{
@@ -278,6 +282,7 @@ export function CreatorIdeaBank({
     setEditThought(row.rawThought ?? "");
     setThoughtEditConflict(false);
     setDevelopingThoughtId(null);
+    setSelectedSignalIds([]);
     setDevelopResult(null);
   };
 
@@ -324,10 +329,15 @@ export function CreatorIdeaBank({
         ideaId: row.id,
         expectedRevision: row.revision,
         format: developFormat,
+        ...(selectedSignalIds.length
+          ? { signalIds: [...selectedSignalIds] }
+          : {}),
       })) as DevelopResponse;
       setDevelopResult({
         thoughtId: row.id,
         revision: row.revision,
+        format: developFormat,
+        signalIds: [...selectedSignalIds],
         response,
       });
       toast.success("ViraSquare returned a development assessment.");
@@ -933,7 +943,12 @@ export function CreatorIdeaBank({
                 const isDevelopingThought = developingThoughtId === row.id;
                 const rowDevelopResult =
                   developResult?.thoughtId === row.id &&
-                  developResult.revision === row.revision
+                  developResult.revision === row.revision &&
+                  developFormat === developResult.format &&
+                  developResult.signalIds.length === selectedSignalIds.length &&
+                  developResult.signalIds.every(
+                    (id, index) => id === selectedSignalIds[index]
+                  )
                     ? developResult.response
                     : null;
                 const rowRefinement =
@@ -1328,6 +1343,7 @@ export function CreatorIdeaBank({
                                       setDevelopingThoughtId(current =>
                                         current === row.id ? null : row.id
                                       );
+                                      setSelectedSignalIds([]);
                                       setDevelopResult(null);
                                       setDevelopFormat(
                                         formatOptions[0]?.id ?? ""
@@ -1382,11 +1398,12 @@ export function CreatorIdeaBank({
                               <select
                                 value={developFormat}
                                 disabled={isBusy || !formatOptions.length}
-                                onChange={event =>
+                                onChange={event => {
                                   setDevelopFormat(
                                     event.target.value as IdeaFormat | ""
-                                  )
-                                }
+                                  );
+                                  setDevelopResult(null);
+                                }}
                                 className="h-9 rounded-md border border-[#D8E1EE] bg-white px-3 text-sm"
                               >
                                 <option value="" disabled>
@@ -1399,6 +1416,22 @@ export function CreatorIdeaBank({
                                 ))}
                               </select>
                             </label>
+                            <CreatorAudienceSignalPicker
+                              selectedIds={selectedSignalIds}
+                              disabled={isBusy}
+                              onChange={ids => {
+                                if (
+                                  ids.length !== selectedSignalIds.length ||
+                                  ids.some(
+                                    (id, index) =>
+                                      id !== selectedSignalIds[index]
+                                  )
+                                ) {
+                                  setSelectedSignalIds(ids);
+                                  setDevelopResult(null);
+                                }
+                              }}
+                            />
                             <div className="mt-3 flex flex-wrap gap-2">
                               <Button
                                 type="button"
@@ -1425,6 +1458,7 @@ export function CreatorIdeaBank({
                                 disabled={isBusy}
                                 onClick={() => {
                                   setDevelopingThoughtId(null);
+                                  setSelectedSignalIds([]);
                                   setDevelopResult(null);
                                 }}
                               >

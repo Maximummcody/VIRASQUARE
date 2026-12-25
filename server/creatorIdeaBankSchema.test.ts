@@ -338,12 +338,12 @@ describe("Creator Idea Bank additive storage", () => {
     });
 
     const journal = JSON.parse(read("meta/_journal.json"));
-    expect(journal.entries.at(-1)).toMatchObject({
+    expect(journal.entries[23]).toMatchObject({
       idx: 23,
       tag: "0023_creator_idea_development",
     });
     expect(journal.entries.map((entry: { idx: number }) => entry.idx)).toEqual(
-      Array.from({ length: 24 }, (_, index) => index)
+      Array.from({ length: journal.entries.length }, (_, index) => index)
     );
   });
 });

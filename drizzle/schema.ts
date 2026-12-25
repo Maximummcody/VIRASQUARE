@@ -1,4 +1,4 @@
-import { boolean, foreignKey, index, int, json, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { boolean, date, foreignKey, index, int, json, mysqlEnum, mysqlTable, text, timestamp, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import { designSystemValues, slideLayoutValues, slideRoleValues } from "../shared/creatorCarousel";
 
 export const users = mysqlTable("users", {
@@ -225,6 +225,50 @@ export const creatorIdeaBank = mysqlTable(
       columns: [table.sourceIdeaId, table.workspaceId],
       foreignColumns: [table.id, table.workspaceId],
     }),
+  ]
+);
+
+export const creatorAudienceSignalCategoryValues = [
+  "question",
+  "comment",
+  "poll",
+  "conversation",
+  "other",
+] as const;
+export const creatorAudienceSignalStatusValues = ["active", "archived"] as const;
+
+export const creatorAudienceSignals = mysqlTable(
+  "creator_audience_signals",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    workspaceId: int("workspaceId").notNull(),
+    summary: varchar("summary", { length: 600 }).notNull(),
+    category: mysqlEnum("category", creatorAudienceSignalCategoryValues).notNull(),
+    observationDate: date("observationDate", { mode: "string" }),
+    status: mysqlEnum("status", creatorAudienceSignalStatusValues)
+      .notNull()
+      .default("active"),
+    revision: int("revision").notNull().default(0),
+    requestKey: varchar("requestKey", { length: 36 }).notNull(),
+    creationHash: varchar("creationHash", { length: 64 }).notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [
+    uniqueIndex("creator_audience_signal_request_idx").on(
+      table.workspaceId,
+      table.requestKey
+    ),
+    index("creator_audience_signal_owner_status_idx").on(
+      table.workspaceId,
+      table.status,
+      table.id
+    ),
+    foreignKey({
+      name: "creator_audience_signal_workspace_fk",
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }).onDelete("cascade"),
   ]
 );
 

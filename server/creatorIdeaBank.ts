@@ -17,6 +17,7 @@ import {
   developCreatorIdea,
   refineCreatorIdea,
 } from "./creatorIdeaDevelopmentAi";
+import { resolveCreatorAudienceSignals } from "./creatorAudienceSignals";
 import {
   createSelectionProof,
   verifySelectionProof,
@@ -584,7 +585,12 @@ async function lockedProviderContext(
 
 export async function developCreatorThought(
   userId: number,
-  input: { ideaId: number; expectedRevision: number; format: CreatorFormat }
+  input: {
+    ideaId: number;
+    expectedRevision: number;
+    format: CreatorFormat;
+    signalIds?: number[];
+  }
 ) {
   const { database, workspaceId } = await context(userId);
   const validated = await database.transaction(async transaction => {
@@ -600,13 +606,21 @@ export async function developCreatorThought(
       throw precondition(
         "This raw thought is empty; add your thought before developing it."
       );
-    return { aiProfile, thought: row.rawThought };
+    const audienceSignals = input.signalIds?.length
+      ? await resolveCreatorAudienceSignals(
+          transaction,
+          workspaceId,
+          input.signalIds
+        )
+      : [];
+    return { aiProfile, thought: row.rawThought, audienceSignals };
   });
   // Validation is serialized under the profile and row locks; release both before awaiting the provider.
   const response = await developCreatorIdea(
     validated.aiProfile,
     validated.thought,
-    input.format
+    input.format,
+    validated.audienceSignals
   );
   return {
     ...response,

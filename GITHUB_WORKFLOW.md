@@ -1,6 +1,6 @@
 # ViraSquare Continuation and GitHub Workflow
 
-ViraSquare is maintained in this managed workspace as the authoritative working copy during continued product development. The public site remains in preview until the core product features are complete and a deliberate launch decision is made.
+ViraSquare is maintained in this managed workspace as the authoritative working copy during continued product development. Current Creator development is unreleased on `creator-g1-workspace-foundation`; the existing public Business site remains unchanged.
 
 ## Development loop
 
@@ -14,9 +14,9 @@ Use the managed project preview to review each change. The project includes the 
 
 ## GitHub handoff
 
-The connected repository is **[Maximummcody/VIRASQUARE](https://github.com/Maximummcody/VIRASQUARE)**. The verified managed-workspace checkpoint has been pushed to its `main` branch.
+The configured GitHub backup repository is **[Maximummcody/VIRASQUARE](https://github.com/Maximummcody/VIRASQUARE)**. Approved Creator groups use the existing `creator-g1-workspace-foundation` feature branch in both the managed repository and GitHub.
 
-For each future requested build step, first confirm the preview, test suite, type check, and production build. After saving a managed checkpoint, push that same verified `main` revision to the repository. This preserves a matching history in both the managed workspace and GitHub without publishing the website.
+For each approved build group, run affected automated tests, TypeScript checks, the production build, and diff checks. Database writes and migration replay must use an isolated test environment, never the shared/live database. Commit the intended files, push only the feature branch to both repositories, and verify the remote feature commit and unchanged `main` in each. Group 6 must be verified and pushed before Group 7 starts; keep them as separate commits. These feature-branch pushes do not create managed Version history checkpoints or publish the website. Do not merge or push `main`, run shared/live migrations, release, or deploy without a separately approved release step; managed `main` currently auto-publishes.
 
 ## Product-change safeguard
 

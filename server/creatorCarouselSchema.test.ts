@@ -73,12 +73,12 @@ describe("Creator carousel additive storage", () => {
         .creator_slide_version_owner_fk.columnsFrom
     ).toEqual(["versionId", "kitId", "workspaceId"]);
     const journal = JSON.parse(read("meta/_journal.json"));
-    expect(journal.entries.at(-1)).toMatchObject({
+    expect(journal.entries[21]).toMatchObject({
       idx: 21,
       tag: "0021_creator_carousel_slides",
     });
     expect(journal.entries.map((entry: { idx: number }) => entry.idx)).toEqual(
-      Array.from({ length: 22 }, (_, index) => index)
+      Array.from({ length: journal.entries.length }, (_, index) => index)
     );
   });
 });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { audienceSignalCategoryValues } from "../../shared/creatorAudienceSignals";
 import {
   creatorFormatValues,
   creatorShowUpModeValues,
@@ -31,6 +32,13 @@ import {
   updateCreatorThought,
   updateCreatorIdea,
 } from "../creatorIdeaBank";
+import {
+  deleteCreatorAudienceSignal,
+  listCreatorAudienceSignals,
+  saveCreatorAudienceSignal,
+  setCreatorAudienceSignalStatus,
+  updateCreatorAudienceSignal,
+} from "../creatorAudienceSignals";
 
 const unique = <T>(items: T[]) => new Set(items).size === items.length;
 const draft = z
@@ -94,6 +102,17 @@ const bankIdea = z
     brief: z.string().trim().min(1).max(2000),
   })
   .strict();
+const audienceSignal = z
+  .object({
+    summary: z.string().trim().min(1).max(600),
+    category: z.enum(audienceSignalCategoryValues),
+    observationDate: z.string().nullable().optional(),
+  })
+  .strict();
+const audienceSignalIds = z
+  .array(ownedId)
+  .max(3)
+  .refine(unique, "Select each audience signal once.");
 
 export const creatorRouter = router({
   profile: protectedProcedure.query(({ ctx }) =>
@@ -273,6 +292,7 @@ export const creatorRouter = router({
             ideaId: ownedId,
             expectedRevision,
             format: z.enum(creatorFormatValues),
+            signalIds: audienceSignalIds.optional(),
           })
           .strict()
       )
@@ -298,6 +318,63 @@ export const creatorRouter = router({
       )
       .mutation(({ ctx, input }) =>
         refineCreatorDevelopedIdea(ctx.user.id, input)
+      ),
+  }),
+  audienceSignals: router({
+    list: protectedProcedure
+      .input(
+        z
+          .object({
+            status: z.enum(["active", "archived"]).default("active"),
+            search: z.string().trim().max(200).optional(),
+            category: z.enum(audienceSignalCategoryValues).optional(),
+            limit: z.number().int().min(1).max(50).optional(),
+            cursor: ownedId.optional(),
+          })
+          .strict()
+      )
+      .query(({ ctx, input }) =>
+        listCreatorAudienceSignals(ctx.user.id, input)
+      ),
+    save: protectedProcedure
+      .input(audienceSignal.extend({ requestKey: z.string().uuid() }).strict())
+      .mutation(({ ctx, input }) =>
+        saveCreatorAudienceSignal(ctx.user.id, input)
+      ),
+    update: protectedProcedure
+      .input(
+        audienceSignal
+          .extend({ signalId: ownedId, expectedRevision })
+          .strict()
+      )
+      .mutation(({ ctx, input }) =>
+        updateCreatorAudienceSignal(ctx.user.id, input)
+      ),
+    setStatus: protectedProcedure
+      .input(
+        z
+          .object({
+            signalId: ownedId,
+            expectedRevision,
+            status: z.enum(["active", "archived"]),
+          })
+          .strict()
+      )
+      .mutation(({ ctx, input }) =>
+        setCreatorAudienceSignalStatus(ctx.user.id, input)
+      ),
+    delete: protectedProcedure
+      .input(
+        z
+          .object({
+            signalId: ownedId,
+            expectedRevision,
+            confirm: z.literal(true),
+          })
+          .strict()
+      )
+      .mutation(({ ctx, input }) =>
+        deleteCreatorAudienceSignal(ctx.user.id, input)
       ),
   }),
 });

@@ -8,7 +8,19 @@ import {
   type CreatorFormat,
 } from "../drizzle/schema";
 import { getDb } from "./db";
-import { getCreatorProfileForUser } from "./creatorWorkspace";
+import {
+  getCreatorProfileForUser,
+  serializeCreatorProfile,
+} from "./creatorWorkspace";
+import type { CreatorPlanContext } from "./creatorAi";
+import {
+  developCreatorIdea,
+  refineCreatorIdea,
+} from "./creatorIdeaDevelopmentAi";
+import {
+  createSelectionProof,
+  verifySelectionProof,
+} from "./creatorIdeaSelectionProof";
 
 export type CreatorIdeaInput = {
   title: string;
@@ -58,9 +70,30 @@ function publicRow(row: typeof creatorIdeaBank.$inferSelect) {
   const { creationHash: _creationHash, ...result } = row;
   return result;
 }
+function requireIdeaFields(
+  row: typeof creatorIdeaBank.$inferSelect
+): CreatorIdeaInput {
+  if (!row.title || !row.objective || !row.format || !row.brief)
+    throw precondition(
+      "This raw thought must be developed and selected before using structured idea actions."
+    );
+  return {
+    title: row.title,
+    objective: row.objective,
+    format: row.format,
+    brief: row.brief,
+  };
+}
+function canonicalThought(value: string) {
+  if (!value.trim() || value.length > 4000)
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Enter a thought within 4000 characters.",
+    });
+  return value;
+}
 
 async function context(userId: number) {
-  // This established resolver enforces authenticated ownership and Creator-kind context.
   const profile = await getCreatorProfileForUser(userId);
   if (!profile || profile.onboardingStatus !== "completed")
     throw precondition("Continue Creator setup from your workspace first.");
@@ -97,11 +130,37 @@ async function lockProfile(transaction: Transaction, workspaceId: number) {
   } catch {
     preferredFormats = [];
   }
-  return preferredFormats;
+  return { profile, preferredFormats };
 }
 function assertSupported(formats: string[], format: CreatorFormat) {
   if (!formats.includes(format))
     throw precondition("Choose a format from your saved Creator preferences.");
+}
+function creatorAiProfile(
+  profile: typeof creatorProfiles.$inferSelect
+): CreatorPlanContext {
+  if (
+    profile.onboardingStatus !== "completed" ||
+    !profile.niche ||
+    !profile.intendedAudience ||
+    !profile.creatorGoal ||
+    !profile.showUpModes ||
+    !profile.preferredFormats
+  )
+    throw precondition("Finish your Creator setup before developing ideas.");
+  const ready = serializeCreatorProfile(profile);
+  if (!ready.showUpModes.length || !ready.preferredFormats.length)
+    throw precondition("Finish your Creator setup before developing ideas.");
+  return {
+    niche: ready.niche!,
+    intendedAudience: ready.intendedAudience!,
+    creatorGoal: ready.creatorGoal!,
+    showUpModes: ready.showUpModes,
+    preferredFormats: ready.preferredFormats,
+    platformPreferences: ready.platformPreferences,
+    languagePreference: ready.languagePreference,
+    styleNotes: ready.styleNotes,
+  };
 }
 
 export async function listCreatorIdeaBank(
@@ -137,7 +196,7 @@ export async function listCreatorIdeaBank(
         input.format ? eq(creatorIdeaBank.format, input.format) : undefined,
         input.cursor ? lt(creatorIdeaBank.id, input.cursor) : undefined,
         search
-          ? sql`(LOCATE(LOWER(${search}), LOWER(${creatorIdeaBank.title})) > 0 OR LOCATE(LOWER(${search}), LOWER(${creatorIdeaBank.objective})) > 0 OR LOCATE(LOWER(${search}), LOWER(${creatorIdeaBank.brief})) > 0)`
+          ? sql`(LOCATE(LOWER(${search}), LOWER(COALESCE(${creatorIdeaBank.title}, ''))) > 0 OR LOCATE(LOWER(${search}), LOWER(COALESCE(${creatorIdeaBank.objective}, ''))) > 0 OR LOCATE(LOWER(${search}), LOWER(COALESCE(${creatorIdeaBank.brief}, ''))) > 0 OR LOCATE(LOWER(${search}), LOWER(COALESCE(${creatorIdeaBank.rawThought}, ''))) > 0)`
           : undefined
       )
     )
@@ -173,9 +232,8 @@ export async function saveCreatorIdea(
       code: "BAD_REQUEST",
       message: "Invalid save request key.",
     });
-
   return database.transaction(async transaction => {
-    const preferredFormats = await lockProfile(transaction, workspaceId);
+    const { preferredFormats } = await lockProfile(transaction, workspaceId);
     const [existing] = await transaction
       .select()
       .from(creatorIdeaBank)
@@ -188,17 +246,21 @@ export async function saveCreatorIdea(
       .limit(1)
       .for("update");
     if (existing) {
-      if (input.source === "manual" && existing.creationHash !== creationHash)
+      if (
+        input.source === "manual" &&
+        (existing.entryType !== "structured" ||
+          existing.creationHash !== creationHash)
+      )
         throw conflict(
           "This save request key was already used for a different idea."
         );
       return { ...publicRow(existing), alreadySaved: true };
     }
-
     assertSupported(preferredFormats, idea.format);
     const [inserted] = await transaction.insert(creatorIdeaBank).values({
       workspaceId,
       source: input.source,
+      entryType: "structured",
       sourceKey,
       creationHash,
       ...idea,
@@ -229,7 +291,7 @@ export async function updateCreatorIdea(
   const { database, workspaceId } = await context(userId);
   const idea = canonicalIdea(input.idea);
   return database.transaction(async transaction => {
-    const preferredFormats = await lockProfile(transaction, workspaceId);
+    const { preferredFormats } = await lockProfile(transaction, workspaceId);
     const [row] = await transaction
       .select()
       .from(creatorIdeaBank)
@@ -242,12 +304,14 @@ export async function updateCreatorIdea(
       .limit(1)
       .for("update");
     if (!row) throw notFound();
+    if (row.entryType === "raw_thought")
+      throw precondition("Edit a raw thought using updateThought.");
+    requireIdeaFields(row);
     if (row.revision !== input.expectedRevision)
       throw conflict("This idea changed. Refresh it before saving again.");
     if (row.status !== "active")
       throw conflict("Restore this idea before editing it.");
     assertSupported(preferredFormats, idea.format);
-
     const changed =
       row.title !== idea.title ||
       row.objective !== idea.objective ||
@@ -296,7 +360,7 @@ export async function setCreatorIdeaStatus(
 ) {
   const { database, workspaceId } = await context(userId);
   return database.transaction(async transaction => {
-    const preferredFormats = await lockProfile(transaction, workspaceId);
+    const { preferredFormats } = await lockProfile(transaction, workspaceId);
     const [row] = await transaction
       .select()
       .from(creatorIdeaBank)
@@ -313,10 +377,13 @@ export async function setCreatorIdeaStatus(
       throw conflict(
         "This idea changed. Refresh it before changing its status."
       );
-    if (row.status === "archived" && input.status === "active")
-      assertSupported(preferredFormats, row.format);
+    if (
+      row.status === "archived" &&
+      input.status === "active" &&
+      row.entryType !== "raw_thought"
+    )
+      assertSupported(preferredFormats, requireIdeaFields(row).format);
     if (row.status === input.status) return publicRow(row);
-
     await transaction
       .update(creatorIdeaBank)
       .set({
@@ -347,4 +414,344 @@ export async function setCreatorIdeaStatus(
       });
     return publicRow(saved);
   });
+}
+
+export async function saveCreatorThought(
+  userId: number,
+  input: { thought: string; requestKey: string }
+) {
+  const { database, workspaceId } = await context(userId);
+  const thought = canonicalThought(input.thought);
+  const creationHash = createHash("sha256").update(thought).digest("hex");
+  const sourceKey = `manual:${input.requestKey}`;
+  return database.transaction(async transaction => {
+    await lockProfile(transaction, workspaceId);
+    const [existing] = await transaction
+      .select()
+      .from(creatorIdeaBank)
+      .where(
+        and(
+          eq(creatorIdeaBank.workspaceId, workspaceId),
+          eq(creatorIdeaBank.sourceKey, sourceKey)
+        )
+      )
+      .limit(1)
+      .for("update");
+    if (existing) {
+      if (
+        existing.entryType !== "raw_thought" ||
+        existing.creationHash !== creationHash
+      )
+        throw conflict(
+          "This save request key was already used for different content."
+        );
+      return { ...publicRow(existing), alreadySaved: true };
+    }
+    const [inserted] = await transaction.insert(creatorIdeaBank).values({
+      workspaceId,
+      source: "manual",
+      entryType: "raw_thought",
+      sourceKey,
+      creationHash,
+      rawThought: thought,
+      title: null,
+      objective: null,
+      format: null,
+      brief: null,
+    });
+    const [saved] = await transaction
+      .select()
+      .from(creatorIdeaBank)
+      .where(
+        and(
+          eq(creatorIdeaBank.id, Number(inserted.insertId)),
+          eq(creatorIdeaBank.workspaceId, workspaceId)
+        )
+      )
+      .limit(1);
+    if (!saved)
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "Creator thought could not be saved.",
+      });
+    return { ...publicRow(saved), alreadySaved: false };
+  });
+}
+
+export async function updateCreatorThought(
+  userId: number,
+  input: { ideaId: number; expectedRevision: number; thought: string }
+) {
+  const { database, workspaceId } = await context(userId);
+  const thought = canonicalThought(input.thought);
+  return database.transaction(async transaction => {
+    await lockProfile(transaction, workspaceId);
+    const [row] = await transaction
+      .select()
+      .from(creatorIdeaBank)
+      .where(
+        and(
+          eq(creatorIdeaBank.id, input.ideaId),
+          eq(creatorIdeaBank.workspaceId, workspaceId)
+        )
+      )
+      .limit(1)
+      .for("update");
+    if (!row) throw notFound();
+    if (row.entryType !== "raw_thought")
+      throw precondition("Only raw thoughts can be edited with updateThought.");
+    if (row.revision !== input.expectedRevision)
+      throw conflict("This thought changed. Refresh it before saving again.");
+    if (row.status !== "active")
+      throw conflict("Restore this thought before editing it.");
+    const changed = row.rawThought !== thought;
+    await transaction
+      .update(creatorIdeaBank)
+      .set({
+        rawThought: thought,
+        revision: row.revision + 1,
+        contentRevision: row.contentRevision + (changed ? 1 : 0),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(creatorIdeaBank.id, row.id),
+          eq(creatorIdeaBank.workspaceId, workspaceId)
+        )
+      );
+    const [saved] = await transaction
+      .select()
+      .from(creatorIdeaBank)
+      .where(
+        and(
+          eq(creatorIdeaBank.id, row.id),
+          eq(creatorIdeaBank.workspaceId, workspaceId)
+        )
+      )
+      .limit(1);
+    if (!saved)
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "Creator thought could not be updated.",
+      });
+    return publicRow(saved);
+  });
+}
+
+async function lockedProviderContext(
+  transaction: Transaction,
+  workspaceId: number,
+  ideaId: number,
+  expectedRevision: number,
+  format: CreatorFormat,
+  expectedEntryType: "raw_thought" | "developed"
+) {
+  const { profile, preferredFormats } = await lockProfile(
+    transaction,
+    workspaceId
+  );
+  const [row] = await transaction
+    .select()
+    .from(creatorIdeaBank)
+    .where(
+      and(
+        eq(creatorIdeaBank.id, ideaId),
+        eq(creatorIdeaBank.workspaceId, workspaceId)
+      )
+    )
+    .limit(1)
+    .for("update");
+  if (!row) throw notFound();
+  if (row.revision !== expectedRevision)
+    throw conflict(
+      "This idea changed. Refresh it before requesting development."
+    );
+  if (row.status !== "active")
+    throw precondition("Restore this idea before requesting development.");
+  if (row.entryType !== expectedEntryType)
+    throw precondition(
+      expectedEntryType === "raw_thought"
+        ? "Only raw thoughts can be developed."
+        : "Only developed ideas can be refined."
+    );
+  if (expectedEntryType === "developed" && row.format !== format)
+    throw precondition("Refine this idea in its current saved format.");
+  assertSupported(preferredFormats, format);
+  const aiProfile = creatorAiProfile(profile);
+  assertSupported(aiProfile.preferredFormats, format);
+  return { row, aiProfile };
+}
+
+export async function developCreatorThought(
+  userId: number,
+  input: { ideaId: number; expectedRevision: number; format: CreatorFormat }
+) {
+  const { database, workspaceId } = await context(userId);
+  const validated = await database.transaction(async transaction => {
+    const { row, aiProfile } = await lockedProviderContext(
+      transaction,
+      workspaceId,
+      input.ideaId,
+      input.expectedRevision,
+      input.format,
+      "raw_thought"
+    );
+    if (!row.rawThought)
+      throw precondition(
+        "This raw thought is empty; add your thought before developing it."
+      );
+    return { aiProfile, thought: row.rawThought };
+  });
+  // Validation is serialized under the profile and row locks; release both before awaiting the provider.
+  const response = await developCreatorIdea(
+    validated.aiProfile,
+    validated.thought,
+    input.format
+  );
+  return {
+    ...response,
+    selectionProofs: response.ideas.map(idea =>
+      createSelectionProof({
+        userId,
+        workspaceId,
+        thoughtId: input.ideaId,
+        revision: input.expectedRevision,
+        idea,
+      })
+    ),
+  };
+}
+
+export async function selectDevelopedCreatorIdea(
+  userId: number,
+  input: {
+    thoughtId: number;
+    expectedRevision: number;
+    idea: CreatorIdeaInput;
+    requestKey: string;
+    selectionProof: string;
+  }
+) {
+  const { database, workspaceId } = await context(userId);
+  const idea = canonicalIdea(input.idea);
+  const sourceKey = `developed:${input.thoughtId}:${input.expectedRevision}:${input.requestKey}`;
+  if (sourceKey.length > 80)
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Invalid selection request key.",
+    });
+  const creationHash = hashIdea(idea);
+  return database.transaction(async transaction => {
+    const { preferredFormats } = await lockProfile(transaction, workspaceId);
+    const [thought] = await transaction
+      .select()
+      .from(creatorIdeaBank)
+      .where(
+        and(
+          eq(creatorIdeaBank.id, input.thoughtId),
+          eq(creatorIdeaBank.workspaceId, workspaceId)
+        )
+      )
+      .limit(1)
+      .for("update");
+    if (!thought) throw notFound();
+    if (thought.entryType !== "raw_thought")
+      throw precondition("Select directions only from a raw thought.");
+    if (thought.status !== "active")
+      throw precondition(
+        "Restore this thought before selecting a developed idea."
+      );
+    if (thought.revision !== input.expectedRevision)
+      throw conflict(
+        "This thought changed. Refresh it before selecting a direction."
+      );
+    verifySelectionProof(
+      {
+        userId,
+        workspaceId,
+        thoughtId: thought.id,
+        revision: thought.revision,
+        idea,
+      },
+      input.selectionProof
+    );
+    assertSupported(preferredFormats, idea.format);
+    const [existing] = await transaction
+      .select()
+      .from(creatorIdeaBank)
+      .where(
+        and(
+          eq(creatorIdeaBank.workspaceId, workspaceId),
+          eq(creatorIdeaBank.sourceKey, sourceKey)
+        )
+      )
+      .limit(1)
+      .for("update");
+    if (existing) {
+      if (existing.creationHash !== creationHash)
+        throw conflict(
+          "This selection request key was already used for a different idea."
+        );
+      return { ...publicRow(existing), alreadySaved: true };
+    }
+    const [inserted] = await transaction.insert(creatorIdeaBank).values({
+      workspaceId,
+      source: "developed",
+      entryType: "developed",
+      sourceKey,
+      creationHash,
+      ...idea,
+      rawThought: null,
+      sourceIdeaId: thought.id,
+      sourceIdeaRevision: thought.revision,
+      sourceThoughtSnapshot: thought.rawThought,
+    });
+    const [saved] = await transaction
+      .select()
+      .from(creatorIdeaBank)
+      .where(
+        and(
+          eq(creatorIdeaBank.id, Number(inserted.insertId)),
+          eq(creatorIdeaBank.workspaceId, workspaceId)
+        )
+      )
+      .limit(1);
+    if (!saved)
+      throw new TRPCError({
+        code: "INTERNAL_SERVER_ERROR",
+        message: "Developed idea could not be saved.",
+      });
+    return { ...publicRow(saved), alreadySaved: false };
+  });
+}
+
+export async function refineCreatorDevelopedIdea(
+  userId: number,
+  input: { ideaId: number; expectedRevision: number; idea: CreatorIdeaInput }
+) {
+  const { database, workspaceId } = await context(userId);
+  const idea = canonicalIdea(input.idea);
+  const validated = await database.transaction(async transaction => {
+    const { row, aiProfile } = await lockedProviderContext(
+      transaction,
+      workspaceId,
+      input.ideaId,
+      input.expectedRevision,
+      idea.format,
+      "developed"
+    );
+    requireIdeaFields(row);
+    if (row.sourceThoughtSnapshot === null)
+      throw precondition(
+        "This developed idea has no original thought snapshot to refine from."
+      );
+    return { aiProfile, sourceThoughtSnapshot: row.sourceThoughtSnapshot };
+  });
+  // Refinement is transient; only the returned strict idea is exposed and the saved row is unchanged.
+  return refineCreatorIdea(
+    validated.aiProfile,
+    validated.sourceThoughtSnapshot,
+    idea,
+    idea.format
+  );
 }

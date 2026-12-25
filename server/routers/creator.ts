@@ -21,9 +21,14 @@ import {
   retryCreatorKitVersion,
 } from "../creatorKits";
 import {
+  developCreatorThought,
   listCreatorIdeaBank,
+  refineCreatorDevelopedIdea,
+  saveCreatorThought,
   saveCreatorIdea,
+  selectDevelopedCreatorIdea,
   setCreatorIdeaStatus,
+  updateCreatorThought,
   updateCreatorIdea,
 } from "../creatorIdeaBank";
 
@@ -152,7 +157,13 @@ export const creatorRouter = router({
       z.discriminatedUnion("source", [
         z.object({ source: z.literal("calendar"), ideaId: ownedId }).strict(),
         z.object({ source: z.literal("alternative"), idea: kitIdea }).strict(),
-        z.object({ source: z.literal("idea_bank"), ideaId: ownedId, expectedRevision }).strict(),
+        z
+          .object({
+            source: z.literal("idea_bank"),
+            ideaId: ownedId,
+            expectedRevision,
+          })
+          .strict(),
       ])
     )
     .mutation(({ ctx, input }) => createCreatorKit(ctx.user.id, input)),
@@ -182,35 +193,111 @@ export const creatorRouter = router({
   ideaBank: router({
     list: protectedProcedure
       .input(
-        z.object({
-          status: z.enum(["active", "archived"]).default("active"),
-          search: z.string().trim().max(2000).optional(),
-          format: z.enum(creatorFormatValues).optional(),
-          limit: z.number().int().min(1).max(50).optional(),
-          cursor: ownedId.optional(),
-        }).strict()
+        z
+          .object({
+            status: z.enum(["active", "archived"]).default("active"),
+            search: z.string().trim().max(2000).optional(),
+            format: z.enum(creatorFormatValues).optional(),
+            limit: z.number().int().min(1).max(50).optional(),
+            cursor: ownedId.optional(),
+          })
+          .strict()
       )
       .query(({ ctx, input }) => listCreatorIdeaBank(ctx.user.id, input)),
     save: protectedProcedure
       .input(
-        z.object({
-          source: z.enum(["manual", "alternative"]),
-          idea: bankIdea,
-          requestKey: z.string().uuid(),
-        }).strict()
+        z
+          .object({
+            source: z.enum(["manual", "alternative"]),
+            idea: bankIdea,
+            requestKey: z.string().uuid(),
+          })
+          .strict()
       )
       .mutation(({ ctx, input }) => saveCreatorIdea(ctx.user.id, input)),
     update: protectedProcedure
-      .input(z.object({ ideaId: ownedId, expectedRevision, idea: bankIdea }).strict())
+      .input(
+        z.object({ ideaId: ownedId, expectedRevision, idea: bankIdea }).strict()
+      )
       .mutation(({ ctx, input }) => updateCreatorIdea(ctx.user.id, input)),
     setStatus: protectedProcedure
       .input(
-        z.object({
-          ideaId: ownedId,
-          expectedRevision,
-          status: z.enum(["active", "archived"]),
-        }).strict()
+        z
+          .object({
+            ideaId: ownedId,
+            expectedRevision,
+            status: z.enum(["active", "archived"]),
+          })
+          .strict()
       )
       .mutation(({ ctx, input }) => setCreatorIdeaStatus(ctx.user.id, input)),
+    saveThought: protectedProcedure
+      .input(
+        z
+          .object({
+            thought: z
+              .string()
+              .min(1)
+              .max(4000)
+              .refine(
+                value => value.trim().length > 0,
+                "Thought cannot be empty."
+              ),
+            requestKey: z.string().uuid(),
+          })
+          .strict()
+      )
+      .mutation(({ ctx, input }) => saveCreatorThought(ctx.user.id, input)),
+    updateThought: protectedProcedure
+      .input(
+        z
+          .object({
+            ideaId: ownedId,
+            expectedRevision,
+            thought: z
+              .string()
+              .min(1)
+              .max(4000)
+              .refine(
+                value => value.trim().length > 0,
+                "Thought cannot be empty."
+              ),
+          })
+          .strict()
+      )
+      .mutation(({ ctx, input }) => updateCreatorThought(ctx.user.id, input)),
+    develop: protectedProcedure
+      .input(
+        z
+          .object({
+            ideaId: ownedId,
+            expectedRevision,
+            format: z.enum(creatorFormatValues),
+          })
+          .strict()
+      )
+      .mutation(({ ctx, input }) => developCreatorThought(ctx.user.id, input)),
+    selectDeveloped: protectedProcedure
+      .input(
+        z
+          .object({
+            thoughtId: ownedId,
+            expectedRevision,
+            idea: bankIdea,
+            requestKey: z.string().uuid(),
+            selectionProof: z.string().min(1).max(100),
+          })
+          .strict()
+      )
+      .mutation(({ ctx, input }) =>
+        selectDevelopedCreatorIdea(ctx.user.id, input)
+      ),
+    refineDeveloped: protectedProcedure
+      .input(
+        z.object({ ideaId: ownedId, expectedRevision, idea: bankIdea }).strict()
+      )
+      .mutation(({ ctx, input }) =>
+        refineCreatorDevelopedIdea(ctx.user.id, input)
+      ),
   }),
 });

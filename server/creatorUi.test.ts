@@ -116,6 +116,11 @@ vi.mock("@/lib/trpc", () => {
           save: { useMutation: mutation },
           update: { useMutation: mutation },
           setStatus: { useMutation: mutation },
+          saveThought: { useMutation: mutation },
+          updateThought: { useMutation: mutation },
+          develop: { useMutation: mutation },
+          selectDeveloped: { useMutation: mutation },
+          refineDeveloped: { useMutation: mutation },
         },
         library: {
           useQuery: (...args: unknown[]) => {
@@ -421,6 +426,39 @@ describe("Creator and workspace UI regressions", () => {
       true
     );
     expect(markup).not.toContain("Create / open kit");
+  });
+
+  it("renders a saved raw thought with explicit development but no direct kit action", () => {
+    setCreatorState("completed");
+    mocks.creatorProfile.data.preferredFormats = ["short_video_kit"];
+    mocks.location = "/creator/ideas";
+    mocks.ideaBank.data = {
+      items: [
+        {
+          id: 73,
+          workspaceId: 12,
+          entryType: "raw_thought",
+          rawThought: "A quiet journey gave me an idea.",
+          title: null,
+          objective: null,
+          brief: null,
+          format: null,
+          status: "active",
+          revision: 0,
+          contentRevision: 0,
+          kitId: null,
+          createdAt: "2026-12-24T10:00:00.000Z",
+          updatedAt: "2026-12-24T10:00:00.000Z",
+        },
+      ],
+      nextCursor: null,
+    };
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+    expect(markup).toContain("A quiet journey gave me an idea.");
+    expect(buttonLabels(markup)).toContain("Develop with ViraSquare");
+    expect(
+      buttonLabels(markup).some(label => /Create.*kit|Open kit/i.test(label))
+    ).toBe(false);
   });
 
   it("shows an empty Creator Library without starting generation", () => {

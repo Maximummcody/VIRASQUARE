@@ -435,14 +435,17 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       entries: MigrationEntry[];
     };
     const throughLegacySchema = journal.entries.filter(entry => entry.idx < 18);
-    const fullChain = journal.entries.filter(entry => entry.idx <= 22);
+    const throughIdeaBank = journal.entries.filter(entry => entry.idx <= 22);
+    const fullChain = journal.entries.filter(entry => entry.idx <= 23);
     if (
       throughLegacySchema.length !== 18 ||
-      fullChain.length !== 23 ||
-      fullChain.at(-1)?.tag !== "0022_creator_idea_bank"
+      throughIdeaBank.length !== 23 ||
+      throughIdeaBank.at(-1)?.tag !== "0022_creator_idea_bank" ||
+      fullChain.length !== 24 ||
+      fullChain.at(-1)?.tag !== "0023_creator_idea_development"
     ) {
       throw new Error(
-        "Expected the complete migration chain from 0000 through 0022."
+        "Expected the complete migration chain from 0000 through 0023."
       );
     }
 
@@ -462,6 +465,8 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     expect(legacySnapshot.accounts).toHaveLength(1);
     expect(legacySnapshot.attempts).toHaveLength(1);
 
+    await useMigrations(throughIdeaBank);
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
     await useMigrations(fullChain);
     expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
     const businessWorkspaces = await database
@@ -2884,5 +2889,516 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
       })
     ).rejects.toThrow();
     expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+  });
+
+  type DevelopedIdea = {
+    title: string;
+    objective: string;
+    format: "short_video_kit" | "carousel_kit";
+    brief: string;
+  };
+  type ThoughtEntry = {
+    id: number;
+    workspaceId: number;
+    sourceKey: string;
+    alreadySaved?: boolean;
+    entryType: "structured" | "raw_thought" | "developed";
+    rawThought: string | null;
+    revision: number;
+    sourceIdeaId: number | null;
+    sourceIdeaRevision: number | null;
+    sourceThoughtSnapshot: string | null;
+    title?: string;
+    objective?: string;
+    format?: "short_video_kit" | "carousel_kit";
+    brief?: string;
+  };
+  type IdeaDevelopmentProcedures = {
+    saveThought(input: {
+      thought: string;
+      requestKey: string;
+    }): Promise<ThoughtEntry>;
+    updateThought(input: {
+      ideaId: number;
+      expectedRevision: number;
+      thought: string;
+    }): Promise<ThoughtEntry>;
+    develop(input: {
+      ideaId: number;
+      expectedRevision: number;
+      format: "short_video_kit" | "carousel_kit";
+    }): Promise<{
+      fit: "ready" | "needs_clarification" | "not_suitable";
+      explanation: string;
+      clarificationQuestion?: string;
+      ideas: DevelopedIdea[];
+      selectionProofs: string[];
+    }>;
+    selectDeveloped(input: {
+      thoughtId: number;
+      expectedRevision: number;
+      idea: DevelopedIdea;
+      requestKey: string;
+      selectionProof: string;
+    }): Promise<ThoughtEntry>;
+    refineDeveloped(input: {
+      ideaId: number;
+      expectedRevision: number;
+      idea: DevelopedIdea;
+    }): Promise<DevelopedIdea>;
+  };
+  const developmentFor = (account: User | null) =>
+    (
+      caller(account).creator as unknown as {
+        ideaBank: IdeaDevelopmentProcedures;
+      }
+    ).ideaBank;
+  const suggestedIdea: DevelopedIdea = {
+    title: "Dry a handmade mug without rushing",
+    objective: "Teach a useful everyday care habit",
+    format: "short_video_kit",
+    brief: "Show a calm, repeatable way to dry a handmade mug.",
+  };
+  const unselectedSuggestion: DevelopedIdea = {
+    title: "Make room for a mug to dry",
+    objective: "Suggest a simple storage habit",
+    format: "short_video_kit",
+    brief:
+      "Show how a clear, stable space can make drying a handmade mug easier.",
+  };
+  const developmentResponse = () =>
+    JSON.stringify({
+      fit: "ready",
+      explanation: "This thought can become a focused practical demonstration.",
+      clarificationQuestion: "",
+      ideas: [suggestedIdea, unselectedSuggestion],
+    });
+
+  it("saves and explicitly edits raw thoughts, revision-fences writes, and never creates a kit from a raw thought", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const procedures = developmentFor(owner);
+    const thought = "I keep forgetting to let a handmade mug dry fully.";
+    const requestKey = randomUUID();
+    provider.requestOpenAiStructuredText.mockReset();
+    const saved = await procedures.saveThought({
+      thought,
+      requestKey,
+    });
+    expect(saved).toMatchObject({
+      entryType: "raw_thought",
+      rawThought: thought,
+      revision: 0,
+      sourceIdeaId: null,
+      sourceIdeaRevision: null,
+      sourceThoughtSnapshot: null,
+    });
+    expect(await procedures.saveThought({ thought, requestKey })).toMatchObject(
+      { ...saved, alreadySaved: true }
+    );
+    await expect(
+      procedures.saveThought({
+        thought: "A different thought under the same request key.",
+        requestKey,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    const revisedThought = `${thought} A quick routine might help.`;
+    const revised = await procedures.updateThought({
+      ideaId: saved.id,
+      expectedRevision: saved.revision,
+      thought: revisedThought,
+    });
+    expect(revised).toMatchObject({
+      id: saved.id,
+      entryType: "raw_thought",
+      rawThought: revisedThought,
+      revision: saved.revision + 1,
+    });
+    await expect(
+      procedures.updateThought({
+        ideaId: saved.id,
+        expectedRevision: saved.revision,
+        thought: "A stale thought must not replace the saved one.",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    await expect(
+      caller(owner).creator.createKit({
+        source: "idea_bank",
+        ideaId: revised.id,
+        expectedRevision: revised.revision,
+      })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
+
+    for (const invalidThought of [" ", "x".repeat(4001)]) {
+      await expect(
+        procedures.saveThought({
+          thought: invalidThought,
+          requestKey: randomUUID(),
+        })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+  });
+
+  it("develops a raw thought on request without saving unselected suggestions", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const procedures = developmentFor(owner);
+    const thought = `development-${randomUUID()}: buyers often set mugs down while still warm.`;
+    const saved = await procedures.saveThought({
+      thought,
+      requestKey: randomUUID(),
+    });
+    const [beforeRows] = await Promise.all([
+      database!
+        .select()
+        .from(creatorIdeaBank)
+        .where(eq(creatorIdeaBank.workspaceId, saved.workspaceId)),
+    ]);
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(developmentResponse());
+
+    const developed = await procedures.develop({
+      ideaId: saved.id,
+      expectedRevision: saved.revision,
+      format: "short_video_kit",
+    });
+    expect(developed).toMatchObject({
+      fit: "ready",
+      explanation: expect.any(String),
+      ideas: [suggestedIdea, unselectedSuggestion],
+    });
+    expect(developed).not.toHaveProperty("clarificationQuestion");
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(1);
+    const [afterRows] = await Promise.all([
+      database!
+        .select()
+        .from(creatorIdeaBank)
+        .where(eq(creatorIdeaBank.workspaceId, saved.workspaceId)),
+    ]);
+    expect(afterRows).toEqual(beforeRows);
+    expect(
+      await caller(owner).creator.ideaBank.list({ status: "active" })
+    ).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          id: saved.id,
+          entryType: "raw_thought",
+          rawThought: thought,
+        }),
+      ]),
+    });
+  });
+
+  it("selects only an explicitly chosen suggestion, pins the exact source revision/snapshot, and refines only on explicit request", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const otherOwner = user(creatorOnlyOpenIds[2]!);
+    await ensureCreatorWorkspace(otherOwner);
+    const procedures = developmentFor(owner);
+    const originalThought = `snapshot-${randomUUID()}: a quiet drying space helps.`;
+    const source = await procedures.saveThought({
+      thought: originalThought,
+      requestKey: randomUUID(),
+    });
+    provider.requestOpenAiStructuredText
+      .mockReset()
+      .mockResolvedValueOnce(developmentResponse());
+    const generated = await procedures.develop({
+      ideaId: source.id,
+      expectedRevision: source.revision,
+      format: "short_video_kit",
+    });
+    const rowsBeforeSelection = await database!
+      .select()
+      .from(creatorIdeaBank)
+      .where(eq(creatorIdeaBank.workspaceId, source.workspaceId));
+    const sourceBeforeSelection = rowsBeforeSelection.find(
+      row => row.id === source.id
+    )!;
+    const rowCountBeforeSelection = rowsBeforeSelection.length;
+    expect(generated.ideas).toEqual([suggestedIdea, unselectedSuggestion]);
+    for (const [idea, selectionProof] of [
+      [
+        { ...suggestedIdea, title: "Forged direction" },
+        generated.selectionProofs[0]!,
+      ],
+      [suggestedIdea, "invalid-proof"],
+    ] as const) {
+      await expect(
+        procedures.selectDeveloped({
+          thoughtId: source.id,
+          expectedRevision: source.revision,
+          idea,
+          selectionProof,
+          requestKey: randomUUID(),
+        })
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+    const selected = await procedures.selectDeveloped({
+      thoughtId: source.id,
+      expectedRevision: source.revision,
+      idea: generated.ideas[0]!,
+      requestKey: randomUUID(),
+      selectionProof: generated.selectionProofs[0]!,
+    });
+    expect(selected).toMatchObject({
+      entryType: "developed",
+      sourceIdeaId: source.id,
+      sourceIdeaRevision: source.revision,
+      sourceThoughtSnapshot: originalThought,
+      title: suggestedIdea.title,
+      objective: suggestedIdea.objective,
+      format: suggestedIdea.format,
+      brief: suggestedIdea.brief,
+    });
+    const rowsAfterSelection = await database!
+      .select()
+      .from(creatorIdeaBank)
+      .where(eq(creatorIdeaBank.workspaceId, source.workspaceId));
+    expect(rowsAfterSelection).toHaveLength(rowCountBeforeSelection + 1);
+    expect(rowsAfterSelection).not.toContainEqual(
+      expect.objectContaining({ title: unselectedSuggestion.title })
+    );
+    expect(rowsAfterSelection.find(row => row.id === source.id)).toEqual(
+      sourceBeforeSelection
+    );
+    expect(selected).toMatchObject({
+      title: suggestedIdea.title,
+      objective: suggestedIdea.objective,
+      format: suggestedIdea.format,
+      brief: suggestedIdea.brief,
+    });
+    await expect(
+      procedures.selectDeveloped({
+        thoughtId: source.id,
+        expectedRevision: source.revision + 1,
+        idea: suggestedIdea,
+        requestKey: randomUUID(),
+        selectionProof: generated.selectionProofs[0]!,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(
+      await procedures.selectDeveloped({
+        thoughtId: source.id,
+        expectedRevision: source.revision,
+        idea: suggestedIdea,
+        requestKey: (selected.sourceKey as string).split(":").at(-1)!,
+        selectionProof: generated.selectionProofs[0]!,
+      })
+    ).toMatchObject({
+      id: selected.id,
+      entryType: "developed",
+      alreadySaved: true,
+    });
+    await expect(
+      developmentFor(otherOwner).selectDeveloped({
+        thoughtId: source.id,
+        expectedRevision: source.revision,
+        idea: suggestedIdea,
+        requestKey: randomUUID(),
+        selectionProof: generated.selectionProofs[0]!,
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    const refinedIdea: DevelopedIdea = {
+      ...suggestedIdea,
+      title: "A short routine for drying a handmade mug",
+      brief: "Demonstrate one unhurried step, then suggest trying it at home.",
+    };
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      JSON.stringify(refinedIdea)
+    );
+    const refined = await procedures.refineDeveloped({
+      ideaId: selected.id,
+      expectedRevision: selected.revision,
+      idea: refinedIdea,
+    });
+    expect(refined).toEqual(refinedIdea);
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(2);
+    const afterRefinement = (
+      await database!
+        .select()
+        .from(creatorIdeaBank)
+        .where(eq(creatorIdeaBank.id, selected.id))
+    )[0]!;
+    expect(afterRefinement).toMatchObject({
+      entryType: "developed",
+      revision: selected.revision,
+      sourceIdeaId: source.id,
+      sourceIdeaRevision: source.revision,
+      sourceThoughtSnapshot: originalThought,
+      title: selected.title,
+      brief: selected.brief,
+    });
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorIdeaBank)
+          .where(eq(creatorIdeaBank.id, source.id))
+      )[0]
+    ).toEqual(sourceBeforeSelection);
+    await expect(
+      procedures.refineDeveloped({
+        ideaId: selected.id,
+        expectedRevision: selected.revision + 1,
+        idea: refinedIdea,
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      developmentFor(otherOwner).refineDeveloped({
+        ideaId: selected.id,
+        expectedRevision: selected.revision,
+        idea: refinedIdea,
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      procedures.refineDeveloped({
+        ideaId: source.id,
+        expectedRevision: source.revision,
+        idea: suggestedIdea,
+      })
+    ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    expect(provider.requestOpenAiStructuredText).toHaveBeenCalledTimes(2);
+    provider.requestOpenAiStructuredText.mockResolvedValueOnce(
+      kitOutput("developed")
+    );
+    const kit = await caller(owner).creator.createKit({
+      source: "idea_bank",
+      ideaId: selected.id,
+      expectedRevision: selected.revision,
+    });
+    expect(kit).toMatchObject({
+      source: "idea_bank",
+      title: selected.title,
+      brief: selected.brief,
+      latestVersion: { status: "ready" },
+    });
+    const kitRows = await database!
+      .select()
+      .from(creatorKits)
+      .where(eq(creatorKits.id, kit.id));
+    const versions = await database!
+      .select()
+      .from(creatorKitVersions)
+      .where(eq(creatorKitVersions.kitId, kit.id));
+    await procedures.updateThought({
+      ideaId: source.id,
+      expectedRevision: source.revision,
+      thought: "A later thought must not replace the selected source snapshot.",
+    });
+    const edited = await caller(owner).creator.ideaBank.update({
+      ideaId: selected.id,
+      expectedRevision: selected.revision,
+      idea: refinedIdea,
+    });
+    await caller(owner).creator.ideaBank.setStatus({
+      ideaId: edited.id,
+      expectedRevision: edited.revision,
+      status: "archived",
+    });
+    expect(
+      await database!
+        .select()
+        .from(creatorKits)
+        .where(eq(creatorKits.id, kit.id))
+    ).toEqual(kitRows);
+    expect(
+      await database!
+        .select()
+        .from(creatorKitVersions)
+        .where(eq(creatorKitVersions.kitId, kit.id))
+    ).toEqual(versions);
+    expect(
+      (
+        await database!
+          .select()
+          .from(creatorIdeaBank)
+          .where(eq(creatorIdeaBank.id, selected.id))
+      )[0]!.sourceThoughtSnapshot
+    ).toBe(originalThought);
+    expect(await snapshotLegacyRows()).toEqual(legacySnapshot);
+  });
+
+  it("enforces owner, revision, and supported-format checks before development provider calls", async () => {
+    const owner = user(creatorOnlyOpenIds[0]!);
+    const foreign = user(creatorOnlyOpenIds[2]!);
+    await ensureCreatorWorkspace(foreign);
+    const ownerApi = developmentFor(owner);
+    const foreignApi = developmentFor(foreign);
+    const source = await ownerApi.saveThought({
+      thought: `guard-${randomUUID()}: a handle feels warm after use.`,
+      requestKey: randomUUID(),
+    });
+    provider.requestOpenAiStructuredText.mockReset();
+
+    await expect(
+      developmentFor(null).saveThought({
+        thought: "Unauthenticated thought.",
+        requestKey: randomUUID(),
+      })
+    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    await expect(
+      foreignApi.updateThought({
+        ideaId: source.id,
+        expectedRevision: source.revision,
+        thought: "A foreign owner must not edit this.",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      foreignApi.develop({
+        ideaId: source.id,
+        expectedRevision: source.revision,
+        format: "short_video_kit",
+      })
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(
+      ownerApi.develop({
+        ideaId: source.id,
+        expectedRevision: source.revision + 1,
+        format: "short_video_kit",
+      })
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+    await expect(
+      ownerApi.develop({
+        ideaId: source.id,
+        expectedRevision: source.revision,
+        format: "unsupported" as never,
+      })
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    const workspace = (await caller(owner).workspaces.list()).find(
+      row => row.kind === "creator"
+    )!;
+    const [profile] = await database!
+      .select()
+      .from(creatorProfiles)
+      .where(eq(creatorProfiles.workspaceId, workspace.id));
+    await database!
+      .update(creatorProfiles)
+      .set({ preferredFormats: JSON.stringify(["short_video_kit"]) })
+      .where(eq(creatorProfiles.workspaceId, workspace.id));
+    try {
+      await expect(
+        ownerApi.develop({
+          ideaId: source.id,
+          expectedRevision: source.revision,
+          format: "carousel_kit",
+        })
+      ).rejects.toMatchObject({ code: "PRECONDITION_FAILED" });
+    } finally {
+      await database!
+        .update(creatorProfiles)
+        .set({ preferredFormats: profile!.preferredFormats })
+        .where(eq(creatorProfiles.workspaceId, workspace.id));
+    }
+    await expect(
+      ownerApi.saveThought({
+        thought: "Unexpected fields are not part of the save contract.",
+        requestKey: randomUUID(),
+        format: "short_video_kit",
+      } as never)
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(provider.requestOpenAiStructuredText).not.toHaveBeenCalled();
   });
 });

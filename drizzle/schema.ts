@@ -152,30 +152,81 @@ export const creatorCalendarIdeas = mysqlTable("creator_calendar_ideas", {
   foreignKey({ name: "creator_idea_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
 ]);
 
-export const creatorIdeaBankSourceValues = ["manual", "alternative"] as const;
+export const creatorIdeaBankSourceValues = [
+  "manual",
+  "alternative",
+  "developed",
+] as const;
+export const creatorIdeaBankEntryTypeValues = [
+  "structured",
+  "raw_thought",
+  "developed",
+] as const;
 export const creatorIdeaBankStatusValues = ["active", "archived"] as const;
 
-export const creatorIdeaBank = mysqlTable("creator_idea_bank", {
-  id: int("id").autoincrement().primaryKey(),
-  workspaceId: int("workspaceId").notNull(),
-  source: mysqlEnum("source", creatorIdeaBankSourceValues).notNull(),
-  sourceKey: varchar("sourceKey", { length: 80 }).notNull(),
-  creationHash: varchar("creationHash", { length: 64 }).notNull(),
-  title: varchar("title", { length: 300 }).notNull(),
-  objective: varchar("objective", { length: 100 }).notNull(),
-  format: mysqlEnum("format", creatorFormatValues).notNull(),
-  brief: text("brief").notNull(),
-  status: mysqlEnum("status", creatorIdeaBankStatusValues).notNull().default("active"),
-  revision: int("revision").notNull().default(0),
-  contentRevision: int("contentRevision").notNull().default(0),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-}, (table) => [
-  uniqueIndex("creator_idea_bank_source_idx").on(table.workspaceId, table.sourceKey),
-  uniqueIndex("creator_idea_bank_workspace_pair_idx").on(table.id, table.workspaceId),
-  index("creator_idea_bank_owner_status_idx").on(table.workspaceId, table.status, table.id),
-  foreignKey({ name: "creator_idea_bank_workspace_fk", columns: [table.workspaceId], foreignColumns: [workspaces.id] }).onDelete("cascade"),
-]);
+export const creatorIdeaBank = mysqlTable(
+  "creator_idea_bank",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    workspaceId: int("workspaceId").notNull(),
+    source: mysqlEnum("source", creatorIdeaBankSourceValues).notNull(),
+    entryType: mysqlEnum("entryType", creatorIdeaBankEntryTypeValues)
+      .notNull()
+      .default("structured"),
+    sourceKey: varchar("sourceKey", { length: 80 }).notNull(),
+    creationHash: varchar("creationHash", { length: 64 }).notNull(),
+    rawThought: text("rawThought"),
+    title: varchar("title", { length: 300 }),
+    objective: varchar("objective", { length: 100 }),
+    format: mysqlEnum("format", creatorFormatValues),
+    brief: text("brief"),
+    sourceIdeaId: int("sourceIdeaId"),
+    sourceIdeaRevision: int("sourceIdeaRevision"),
+    sourceThoughtSnapshot: text("sourceThoughtSnapshot"),
+    status: mysqlEnum("status", creatorIdeaBankStatusValues)
+      .notNull()
+      .default("active"),
+    revision: int("revision").notNull().default(0),
+    contentRevision: int("contentRevision").notNull().default(0),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  table => [
+    uniqueIndex("creator_idea_bank_source_idx").on(
+      table.workspaceId,
+      table.sourceKey
+    ),
+    uniqueIndex("creator_idea_bank_workspace_pair_idx").on(
+      table.id,
+      table.workspaceId
+    ),
+    index("creator_idea_bank_owner_status_idx").on(
+      table.workspaceId,
+      table.status,
+      table.id
+    ),
+    index("creator_idea_bank_owner_type_status_idx").on(
+      table.workspaceId,
+      table.entryType,
+      table.status,
+      table.id
+    ),
+    index("creator_idea_bank_source_idea_idx").on(
+      table.sourceIdeaId,
+      table.workspaceId
+    ),
+    foreignKey({
+      name: "creator_idea_bank_workspace_fk",
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "creator_idea_bank_source_idea_fk",
+      columns: [table.sourceIdeaId, table.workspaceId],
+      foreignColumns: [table.id, table.workspaceId],
+    }),
+  ]
+);
 
 export const creatorKits = mysqlTable("creator_kits", {
   id: int("id").autoincrement().primaryKey(),

@@ -21,13 +21,18 @@ describe("Creator Idea Bank additive storage", () => {
       expect.arrayContaining([
         ["id", "int", true],
         ["workspaceId", "int", true],
-        ["source", "enum('manual','alternative')", true],
+        ["source", "enum('manual','alternative','developed')", true],
+        ["entryType", "enum('structured','raw_thought','developed')", true],
         ["sourceKey", "varchar(80)", true],
         ["creationHash", "varchar(64)", true],
-        ["title", "varchar(300)", true],
-        ["objective", "varchar(100)", true],
-        ["format", "enum('short_video_kit','carousel_kit')", true],
-        ["brief", "text", true],
+        ["rawThought", "text", false],
+        ["title", "varchar(300)", false],
+        ["objective", "varchar(100)", false],
+        ["format", "enum('short_video_kit','carousel_kit')", false],
+        ["brief", "text", false],
+        ["sourceIdeaId", "int", false],
+        ["sourceIdeaRevision", "int", false],
+        ["sourceThoughtSnapshot", "text", false],
         ["status", "enum('active','archived')", true],
         ["revision", "int", true],
         ["contentRevision", "int", true],
@@ -53,8 +58,16 @@ describe("Creator Idea Bank additive storage", () => {
         .find(
           index => index.config.name === "creator_idea_bank_owner_status_idx"
         )
-        ?.config.columns.map(column => column.name)
+        ?.config.columns.map(column => (column as { name?: string }).name)
     ).toEqual(["workspaceId", "status", "id"]);
+    expect(
+      bank.indexes
+        .find(
+          index =>
+            index.config.name === "creator_idea_bank_owner_type_status_idx"
+        )
+        ?.config.columns.map(column => (column as { name?: string }).name)
+    ).toEqual(["workspaceId", "entryType", "status", "id"]);
     const bankWorkspaceFk = bank.foreignKeys.find(key =>
       key.getName().includes("workspace")
     )!;
@@ -64,6 +77,15 @@ describe("Creator Idea Bank additive storage", () => {
     expect(
       bankWorkspaceFk.reference().foreignColumns.map(column => column.name)
     ).toEqual(["id"]);
+    const sourceIdeaFk = bank.foreignKeys.find(key =>
+      key.getName().includes("source_idea")
+    )!;
+    expect(sourceIdeaFk.reference().columns.map(column => column.name)).toEqual(
+      ["sourceIdeaId", "workspaceId"]
+    );
+    expect(
+      sourceIdeaFk.reference().foreignColumns.map(column => column.name)
+    ).toEqual(["id", "workspaceId"]);
 
     const kits = getTableConfig(creatorKits);
     expect(
@@ -173,12 +195,155 @@ describe("Creator Idea Bank additive storage", () => {
     ).toHaveLength(8);
 
     const journal = JSON.parse(read("meta/_journal.json"));
-    expect(journal.entries.at(-1)).toMatchObject({
+    expect(journal.entries[22]).toMatchObject({
       idx: 22,
       tag: "0022_creator_idea_bank",
     });
     expect(journal.entries.map((entry: { idx: number }) => entry.idx)).toEqual(
-      Array.from({ length: 23 }, (_, index) => index)
+      Array.from({ length: journal.entries.length }, (_, index) => index)
+    );
+  });
+
+  it("adds only the Idea Bank entry-type delta in migration 0023", () => {
+    const migration = read("0023_creator_idea_development.sql");
+    const statements = migration
+      .split(/--> statement-breakpoint/)
+      .map(statement => statement.trim())
+      .filter(Boolean);
+
+    expect(statements.length).toBeGreaterThan(0);
+    expect(
+      statements.every(statement =>
+        /^(?:ALTER TABLE `creator_idea_bank`(?=\s)|CREATE (?:UNIQUE )?INDEX `creator_idea_bank_[^`]+` ON `creator_idea_bank`(?=\s))/i.test(
+          statement
+        )
+      )
+    ).toBe(true);
+    expect(migration).not.toMatch(
+      /^\s*(?:CREATE TABLE|ALTER TABLE|DROP TABLE)\s+`(?!creator_idea_bank(?:_[^`]+)?`)[^`]+`/im
+    );
+    expect(migration).not.toMatch(/^\s*(?:DROP TABLE|TRUNCATE)\b/im);
+    expect(migration).not.toMatch(/^\s*(?:INSERT|UPDATE|DELETE|REPLACE)\b/im);
+  });
+
+  it("clones the 0022 snapshot for 0023 without changing prior tables outside the Idea Bank delta", () => {
+    const previous = JSON.parse(read("meta/0022_snapshot.json"));
+    const current = JSON.parse(read("meta/0023_snapshot.json"));
+    expect(current.prevId).toBe(previous.id);
+    expect(Object.keys(current.tables).sort()).toEqual(
+      Object.keys(previous.tables).sort()
+    );
+    for (const [name, table] of Object.entries(previous.tables)) {
+      if (name !== "creator_idea_bank")
+        expect(current.tables[name]).toEqual(table);
+    }
+    const previousBank = previous.tables.creator_idea_bank;
+    const currentBank = current.tables.creator_idea_bank;
+    const expectedColumns = {
+      ...previousBank.columns,
+      source: {
+        ...previousBank.columns.source,
+        type: "enum('manual','alternative','developed')",
+      },
+      entryType: {
+        name: "entryType",
+        type: "enum('structured','raw_thought','developed')",
+        primaryKey: false,
+        notNull: true,
+        autoincrement: false,
+        default: "'structured'",
+      },
+      rawThought: {
+        name: "rawThought",
+        type: "text",
+        primaryKey: false,
+        notNull: false,
+        autoincrement: false,
+      },
+      title: { ...previousBank.columns.title, notNull: false },
+      objective: { ...previousBank.columns.objective, notNull: false },
+      format: {
+        ...previousBank.columns.format,
+        type: "enum('short_video_kit','carousel_kit')",
+        notNull: false,
+      },
+      brief: { ...previousBank.columns.brief, notNull: false },
+      sourceIdeaId: {
+        name: "sourceIdeaId",
+        type: "int",
+        primaryKey: false,
+        notNull: false,
+        autoincrement: false,
+      },
+      sourceIdeaRevision: {
+        name: "sourceIdeaRevision",
+        type: "int",
+        primaryKey: false,
+        notNull: false,
+        autoincrement: false,
+      },
+      sourceThoughtSnapshot: {
+        name: "sourceThoughtSnapshot",
+        type: "text",
+        primaryKey: false,
+        notNull: false,
+        autoincrement: false,
+      },
+    };
+    expect(currentBank.columns).toEqual(expectedColumns);
+    expect(currentBank.indexes.creator_idea_bank_owner_status_idx).toEqual(
+      previousBank.indexes.creator_idea_bank_owner_status_idx
+    );
+    expect(currentBank.indexes.creator_idea_bank_source_idx).toEqual(
+      previousBank.indexes.creator_idea_bank_source_idx
+    );
+    expect(currentBank.indexes.creator_idea_bank_workspace_pair_idx).toEqual(
+      previousBank.indexes.creator_idea_bank_workspace_pair_idx
+    );
+    expect(currentBank.indexes).toEqual({
+      ...previousBank.indexes,
+      creator_idea_bank_owner_type_status_idx: {
+        name: "creator_idea_bank_owner_type_status_idx",
+        columns: ["workspaceId", "entryType", "status", "id"],
+        isUnique: false,
+      },
+      creator_idea_bank_source_idea_idx: {
+        name: "creator_idea_bank_source_idea_idx",
+        columns: ["sourceIdeaId", "workspaceId"],
+        isUnique: false,
+      },
+    });
+    expect(currentBank.foreignKeys).toEqual({
+      ...previousBank.foreignKeys,
+      creator_idea_bank_source_idea_fk: {
+        name: "creator_idea_bank_source_idea_fk",
+        tableFrom: "creator_idea_bank",
+        tableTo: "creator_idea_bank",
+        columnsFrom: ["sourceIdeaId", "workspaceId"],
+        columnsTo: ["id", "workspaceId"],
+        onDelete: "no action",
+        onUpdate: "no action",
+      },
+    });
+    expect(currentBank.compositePrimaryKeys).toEqual(
+      previousBank.compositePrimaryKeys
+    );
+    expect(currentBank.uniqueConstraints).toEqual(
+      previousBank.uniqueConstraints
+    );
+    expect(currentBank.checkConstraint).toEqual(previousBank.checkConstraint);
+    expect(current.tables.creator_idea_bank.columns.entryType).toMatchObject({
+      type: "enum('structured','raw_thought','developed')",
+      notNull: true,
+    });
+
+    const journal = JSON.parse(read("meta/_journal.json"));
+    expect(journal.entries.at(-1)).toMatchObject({
+      idx: 23,
+      tag: "0023_creator_idea_development",
+    });
+    expect(journal.entries.map((entry: { idx: number }) => entry.idx)).toEqual(
+      Array.from({ length: 24 }, (_, index) => index)
     );
   });
 });

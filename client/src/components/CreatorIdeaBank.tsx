@@ -24,14 +24,18 @@ type IdeaFormat = "short_video_kit" | "carousel_kit";
 type IdeaStatus = "active" | "archived";
 type IdeaBankRow = {
   id: number;
-  title: string;
-  objective: string;
-  format: string;
-  brief: string;
+  entryType?: "structured" | "raw_thought" | "developed";
+  title: string | null;
+  objective: string | null;
+  format: string | null;
+  brief: string | null;
+  rawThought?: string | null;
+  sourceIdeaId?: number | null;
+  sourceIdeaRevision?: number | null;
   status: IdeaStatus;
   revision: number;
   contentRevision: number;
-  source: "manual" | "alternative";
+  source?: "manual" | "alternative" | "developed";
   createdAt: Date | string;
   updatedAt: Date | string;
   kitId: number | null;
@@ -44,6 +48,13 @@ type IdeaFields = {
   brief: string;
 };
 type FormatFilter = "all" | IdeaFormat;
+type DevelopResponse = {
+  fit: "ready" | "needs_clarification" | "not_suitable";
+  explanation: string;
+  clarificationQuestion: string | null;
+  ideas: IdeaFields[];
+  selectionProofs: string[];
+};
 
 const formats: Array<{ id: IdeaFormat; label: string }> = [
   { id: "short_video_kit", label: "Short video" },
@@ -94,9 +105,34 @@ export function CreatorIdeaBank({
   const [editingRevision, setEditingRevision] = useState<number | null>(null);
   const [editConflict, setEditConflict] = useState(false);
   const [editIdea, setEditIdea] = useState<IdeaFields>(emptyIdea);
+  const [thoughtText, setThoughtText] = useState("");
+  const [editingThoughtId, setEditingThoughtId] = useState<number | null>(null);
+  const [editingThoughtRevision, setEditingThoughtRevision] = useState<
+    number | null
+  >(null);
+  const [editThought, setEditThought] = useState("");
+  const [thoughtEditConflict, setThoughtEditConflict] = useState(false);
+  const [developingThoughtId, setDevelopingThoughtId] = useState<number | null>(
+    null
+  );
+  const [developFormat, setDevelopFormat] = useState<IdeaFormat | "">("");
+  const [developResult, setDevelopResult] = useState<{
+    thoughtId: number;
+    revision: number;
+    response: DevelopResponse;
+  } | null>(null);
+  const [refinementPreview, setRefinementPreview] = useState<{
+    ideaId: number;
+    revision: number;
+    idea: IdeaFields;
+  } | null>(null);
   const manualRequest = useRef<{ payload: string; requestKey: string } | null>(
     null
   );
+  const thoughtRequest = useRef<{ payload: string; requestKey: string } | null>(
+    null
+  );
+  const selectionRequests = useRef(new Map<string, string>());
 
   useEffect(() => {
     const timer = setTimeout(
@@ -117,19 +153,33 @@ export function CreatorIdeaBank({
   const list = trpc.creator.ideaBank.list.useQuery({
     status,
     ...(search ? { search } : {}),
+    // The server's format filter is nullable-aware, but a raw-thought row
+    // may share its chosen format only after development; exclude all raw rows
+    // from specific-format requests consistently at the API boundary.
     ...(format === "all" ? {} : { format }),
     limit: 20,
     cursor,
   });
   const items = (list.data?.items ?? []) as IdeaBankRow[];
+  const hasNextPage = list.data?.nextCursor != null;
   const save = trpc.creator.ideaBank.save.useMutation();
   const update = trpc.creator.ideaBank.update.useMutation();
   const setStatusMutation = trpc.creator.ideaBank.setStatus.useMutation();
+  const saveThought = trpc.creator.ideaBank.saveThought.useMutation();
+  const updateThought = trpc.creator.ideaBank.updateThought.useMutation();
+  const develop = trpc.creator.ideaBank.develop.useMutation();
+  const selectDeveloped = trpc.creator.ideaBank.selectDeveloped.useMutation();
+  const refineDeveloped = trpc.creator.ideaBank.refineDeveloped.useMutation();
   const createKit = trpc.creator.createKit.useMutation();
   const isBusy =
     save.isPending ||
     update.isPending ||
     setStatusMutation.isPending ||
+    saveThought.isPending ||
+    updateThought.isPending ||
+    develop.isPending ||
+    selectDeveloped.isPending ||
+    refineDeveloped.isPending ||
     createKit.isPending;
 
   const refreshList = async () => {
@@ -188,17 +238,281 @@ export function CreatorIdeaBank({
     }
   };
 
-  const beginEdit = (idea: IdeaBankRow) => {
-    if (idea.status !== "active" || !isSupported(idea.format, preferredFormats))
+  const submitThought = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const thought = thoughtText.trim();
+    if (!thought) {
+      toast.error("Write a thought before saving it.");
       return;
+    }
+    const payload = thought;
+    try {
+      if (
+        !thoughtRequest.current ||
+        thoughtRequest.current.payload !== payload
+      ) {
+        thoughtRequest.current = {
+          payload,
+          requestKey: crypto.randomUUID(),
+        };
+      }
+      await saveThought.mutateAsync({
+        thought,
+        requestKey: thoughtRequest.current.requestKey,
+      });
+      thoughtRequest.current = null;
+      setThoughtText("");
+      toast.success("Thought saved in your Idea Bank. Nothing was generated.");
+      await refreshList();
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Please try again.";
+      toast.error(`Thought could not be saved: ${message}`);
+    }
+  };
+
+  const beginThoughtEdit = (row: IdeaBankRow) => {
+    if (row.entryType !== "raw_thought" || row.status !== "active") return;
+    setEditingThoughtId(row.id);
+    setEditingThoughtRevision(row.revision);
+    setEditThought(row.rawThought ?? "");
+    setThoughtEditConflict(false);
+    setDevelopingThoughtId(null);
+    setDevelopResult(null);
+  };
+
+  const saveThoughtEdit = async (row: IdeaBankRow) => {
+    const thought = editThought.trim();
+    if (editingThoughtRevision === null || thoughtEditConflict) return;
+    if (!thought) {
+      toast.error("A thought cannot be empty.");
+      return;
+    }
+    try {
+      await updateThought.mutateAsync({
+        ideaId: row.id,
+        expectedRevision: editingThoughtRevision,
+        thought,
+      });
+      setEditingThoughtId(null);
+      setEditingThoughtRevision(null);
+      setThoughtEditConflict(false);
+      setDevelopResult(null);
+      toast.success("Thought updated. Nothing was generated.");
+      await refreshList();
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Please try again.";
+      const isConflict = staleRevisionMessage(message);
+      if (isConflict) setThoughtEditConflict(true);
+      toast.error(
+        isConflict
+          ? `This thought changed elsewhere. Refresh, then cancel and reopen it before editing the latest revision. (${message})`
+          : `Thought could not be updated: ${message}`
+      );
+    }
+  };
+
+  const requestDevelopment = async (row: IdeaBankRow) => {
+    if (row.entryType !== "raw_thought" || row.status !== "active") return;
+    if (!developFormat || !isSupported(developFormat, preferredFormats)) {
+      toast.error("Choose one of your currently preferred formats first.");
+      return;
+    }
+    try {
+      const response = (await develop.mutateAsync({
+        ideaId: row.id,
+        expectedRevision: row.revision,
+        format: developFormat,
+      })) as DevelopResponse;
+      setDevelopResult({
+        thoughtId: row.id,
+        revision: row.revision,
+        response,
+      });
+      toast.success("ViraSquare returned a development assessment.");
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Please try again.";
+      toast.error(
+        staleRevisionMessage(message)
+          ? `This thought changed before development. Refresh and review its latest version. (${message})`
+          : `Thought could not be developed: ${message}`
+      );
+    }
+  };
+
+  const chooseDevelopedIdea = async (
+    row: IdeaBankRow,
+    idea: IdeaFields,
+    index: number
+  ) => {
+    const result = developResult;
+    if (
+      !result ||
+      result.thoughtId !== row.id ||
+      result.revision !== row.revision
+    ) {
+      toast.error(
+        "Refresh this thought and develop it again before selecting a direction."
+      );
+      return;
+    }
+    const key = `${row.id}:${result.revision}:${index}:${JSON.stringify(idea)}`;
+    if (!selectionRequests.current.has(key)) {
+      selectionRequests.current.set(key, crypto.randomUUID());
+    }
+    const requestKey = selectionRequests.current.get(key);
+    if (!requestKey) {
+      toast.error(
+        "A selection request could not be prepared. Please try again."
+      );
+      return;
+    }
+    try {
+      await selectDeveloped.mutateAsync({
+        thoughtId: row.id,
+        expectedRevision: result.revision,
+        idea,
+        requestKey,
+        selectionProof: result.response.selectionProofs[index]!,
+      });
+      selectionRequests.current.delete(key);
+      setDevelopResult(null);
+      setDevelopingThoughtId(null);
+      toast.success("Selected direction saved as a separate developed idea.");
+      await refreshList();
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Please try again.";
+      toast.error(
+        staleRevisionMessage(message)
+          ? `This thought changed before the direction could be saved. Refresh and develop it again. (${message})`
+          : `Direction could not be saved: ${message}`
+      );
+    }
+  };
+
+  const requestRefinement = async (row: IdeaBankRow) => {
+    if (editingRevision === null || editConflict) return;
+    const idea = {
+      title: editIdea.title.trim(),
+      objective: editIdea.objective.trim(),
+      format: editIdea.format,
+      brief: editIdea.brief.trim(),
+    };
+    if (
+      !idea.title ||
+      !idea.objective ||
+      !idea.brief ||
+      !isSupported(idea.format, preferredFormats)
+    ) {
+      toast.error(
+        "Complete the edited idea and choose one of your preferred formats before requesting refinement."
+      );
+      return;
+    }
+    try {
+      const result = (await refineDeveloped.mutateAsync({
+        ideaId: row.id,
+        expectedRevision: editingRevision,
+        idea,
+      })) as {
+        idea?: IdeaFields;
+        ideas?: IdeaFields[];
+        fit?: DevelopResponse["fit"];
+        explanation?: string;
+      } & Partial<IdeaFields>;
+      if (result.fit && result.fit !== "ready") {
+        throw new Error(
+          result.explanation ??
+            "This direction needs more detail before it can be refined."
+        );
+      }
+      const refined =
+        result.idea ?? result.ideas?.[0] ?? (result as IdeaFields);
+      if (
+        !refined.title ||
+        !refined.objective ||
+        !refined.brief ||
+        !refined.format
+      ) {
+        throw new Error(
+          "The refinement response did not contain a complete idea."
+        );
+      }
+      setRefinementPreview({
+        ideaId: row.id,
+        revision: editingRevision,
+        idea: refined,
+      });
+      toast.success("Refinement preview is ready. Review it before saving.");
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Please try again.";
+      if (staleRevisionMessage(message)) setEditConflict(true);
+      toast.error(
+        staleRevisionMessage(message)
+          ? `This idea changed before refinement. Refresh, then cancel and reopen it before continuing. (${message})`
+          : `Refinement could not be prepared: ${message}`
+      );
+    }
+  };
+
+  const acceptRefinement = async (row: IdeaBankRow) => {
+    const preview = refinementPreview;
+    if (
+      !preview ||
+      preview.ideaId !== row.id ||
+      editingRevision !== preview.revision ||
+      editConflict
+    ) {
+      toast.error(
+        "Reopen this idea and request a fresh refinement before saving."
+      );
+      return;
+    }
+    try {
+      await update.mutateAsync({
+        ideaId: row.id,
+        expectedRevision: preview.revision,
+        idea: preview.idea,
+      });
+      setEditingId(null);
+      setEditingRevision(null);
+      setEditConflict(false);
+      setRefinementPreview(null);
+      toast.success("Refinement saved as the updated idea.");
+      await refreshList();
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "Please try again.";
+      if (staleRevisionMessage(message)) setEditConflict(true);
+      toast.error(
+        staleRevisionMessage(message)
+          ? `This idea changed before the refinement could be saved. Refresh, then cancel and reopen it. (${message})`
+          : `Refinement could not be saved: ${message}`
+      );
+    }
+  };
+
+  const beginEdit = (idea: IdeaBankRow) => {
+    if (
+      idea.entryType === "raw_thought" ||
+      idea.status !== "active" ||
+      !idea.format ||
+      !isSupported(idea.format, preferredFormats)
+    )
+      return;
+    setRefinementPreview(null);
     setEditingId(idea.id);
     setEditingRevision(idea.revision);
     setEditConflict(false);
     setEditIdea({
-      title: idea.title,
-      objective: idea.objective,
+      title: idea.title ?? "",
+      objective: idea.objective ?? "",
       format: idea.format as IdeaFormat,
-      brief: idea.brief,
+      brief: idea.brief ?? "",
     });
   };
   const saveEdit = async (row: IdeaBankRow) => {
@@ -229,6 +543,7 @@ export function CreatorIdeaBank({
       setEditingId(null);
       setEditingRevision(null);
       setEditConflict(false);
+      setRefinementPreview(null);
       toast.success("Idea updated. Existing kits keep their saved snapshots.");
       await refreshList();
     } catch (error) {
@@ -269,11 +584,16 @@ export function CreatorIdeaBank({
   };
 
   const openOrCreateKit = async (row: IdeaBankRow) => {
+    if (row.entryType === "raw_thought") return;
     if (row.kitId !== null) {
       setLocation(`/creator/kit/${row.kitId}`);
       return;
     }
-    if (row.status !== "active" || !isSupported(row.format, preferredFormats))
+    if (
+      row.status !== "active" ||
+      !row.format ||
+      !isSupported(row.format, preferredFormats)
+    )
       return;
     try {
       const kit = await createKit.mutateAsync({
@@ -329,6 +649,53 @@ export function CreatorIdeaBank({
           Refresh
         </Button>
       </div>
+
+      <form
+        onSubmit={event => void submitThought(event)}
+        className={cn(card, "mt-5 border-[#C9D8F2] bg-[#F7FAFF]")}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="font-serif text-xl">Capture a rough thought</h2>
+            <p className="mt-1 text-sm text-[#68778D]">
+              Save it in your own words first. Saving stores the thought only—
+              nothing is generated, scheduled, or turned into a kit.
+            </p>
+          </div>
+          <BookOpen className="h-5 w-5 text-[#2563EB]" />
+        </div>
+        <label className="mt-4 grid gap-1.5 text-sm font-medium text-[#293951]">
+          Your thought
+          <Textarea
+            value={thoughtText}
+            maxLength={4000}
+            required
+            disabled={isBusy}
+            className="min-h-24 resize-y bg-white"
+            placeholder="A phrase, observation, or idea you want to come back to…"
+            onChange={event =>
+              setThoughtText(event.target.value.slice(0, 4000))
+            }
+          />
+        </label>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-[#718097]">
+            {thoughtText.length}/4,000 characters
+          </p>
+          <Button
+            type="submit"
+            className="bg-[#173B79]"
+            disabled={isBusy || !thoughtText.trim()}
+          >
+            {saveThought.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Plus className="h-4 w-4" />
+            )}{" "}
+            Save thought
+          </Button>
+        </div>
+      </form>
 
       <form
         onSubmit={event => void submitNewIdea(event)}
@@ -458,7 +825,7 @@ export function CreatorIdeaBank({
               <Input
                 value={searchText}
                 maxLength={200}
-                placeholder="Search title, objective, brief"
+                placeholder="Search thoughts, title, objective, brief"
                 className="pl-9"
                 onChange={event =>
                   setSearchText(event.target.value.slice(0, 200))
@@ -530,7 +897,7 @@ export function CreatorIdeaBank({
             </h2>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-[#68778D]">
               {search || format !== "all"
-                ? "Try a different search or clear the filters. Search covers saved titles, objectives, and briefs."
+                ? "Try a different search or clear the filters. Search covers saved thoughts, titles, objectives, and briefs."
                 : status === "archived"
                   ? "Ideas you archive stay here, and any kits made from them remain available."
                   : "Save an alternative explicitly or add your own idea above. Bank ideas stay unscheduled until you decide what to do next."}
@@ -555,16 +922,38 @@ export function CreatorIdeaBank({
             )}
             <div className="mt-4 grid gap-3 md:grid-cols-2">
               {items.map(row => {
-                const supported = isSupported(row.format, preferredFormats);
+                const isRawThought = row.entryType === "raw_thought";
+                const isDeveloped = row.entryType === "developed";
+                const supported =
+                  !isRawThought &&
+                  !!row.format &&
+                  isSupported(row.format, preferredFormats);
                 const isEditing = editingId === row.id;
+                const isEditingThought = editingThoughtId === row.id;
+                const isDevelopingThought = developingThoughtId === row.id;
+                const rowDevelopResult =
+                  developResult?.thoughtId === row.id &&
+                  developResult.revision === row.revision
+                    ? developResult.response
+                    : null;
+                const rowRefinement =
+                  refinementPreview?.ideaId === row.id &&
+                  refinementPreview.revision === editingRevision
+                    ? refinementPreview
+                    : null;
                 return (
                   <article key={row.id} className={card}>
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <p className="text-[10px] font-bold uppercase tracking-wide text-[#2563EB]">
-                        {formatLabel(row.format)} ·{" "}
-                        {row.source === "manual"
-                          ? "Your idea"
-                          : "Saved alternative"}
+                        {isRawThought
+                          ? "Raw thought · Your words"
+                          : `${formatLabel(row.format ?? "")} · ${
+                              isDeveloped
+                                ? "Developed idea"
+                                : row.source === "manual"
+                                  ? "Your idea"
+                                  : "Saved alternative"
+                            }`}
                       </p>
                       <span
                         className={cn(
@@ -577,7 +966,66 @@ export function CreatorIdeaBank({
                         {row.status === "archived" ? "Archived" : "Active"}
                       </span>
                     </div>
-                    {isEditing ? (
+                    {isEditingThought ? (
+                      <div className="mt-3 grid gap-3">
+                        <label className="grid gap-1.5 text-sm font-medium">
+                          Your thought
+                          <Textarea
+                            value={editThought}
+                            maxLength={4000}
+                            disabled={isBusy}
+                            className="min-h-24 resize-y"
+                            onChange={event =>
+                              setEditThought(event.target.value.slice(0, 4000))
+                            }
+                          />
+                        </label>
+                        <p className="text-xs text-[#718097]">
+                          {editThought.length}/4,000 characters · saving does
+                          not generate anything
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="bg-[#173B79]"
+                            disabled={
+                              isBusy ||
+                              thoughtEditConflict ||
+                              !editThought.trim()
+                            }
+                            onClick={() => void saveThoughtEdit(row)}
+                          >
+                            {updateThought.isPending ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : null}
+                            Save thought
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setEditingThoughtId(null);
+                              setEditingThoughtRevision(null);
+                              setThoughtEditConflict(false);
+                            }}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                        {thoughtEditConflict && (
+                          <p
+                            role="alert"
+                            className="text-sm leading-5 text-amber-900"
+                          >
+                            This thought is based on an older revision. Refresh,
+                            then cancel and reopen it.
+                          </p>
+                        )}
+                      </div>
+                    ) : isEditing ? (
                       <div className="mt-3 grid gap-3">
                         <label className="grid gap-1.5 text-sm font-medium">
                           Title{" "}
@@ -585,13 +1033,14 @@ export function CreatorIdeaBank({
                             value={editIdea.title}
                             maxLength={300}
                             disabled={isBusy}
-                            onChange={event =>
+                            onChange={event => {
                               setIdeaField(
                                 setEditIdea,
                                 "title",
                                 event.target.value
-                              )
-                            }
+                              );
+                              setRefinementPreview(null);
+                            }}
                           />
                         </label>
                         <label className="grid gap-1.5 text-sm font-medium">
@@ -600,13 +1049,14 @@ export function CreatorIdeaBank({
                             value={editIdea.objective}
                             maxLength={100}
                             disabled={isBusy}
-                            onChange={event =>
+                            onChange={event => {
                               setIdeaField(
                                 setEditIdea,
                                 "objective",
                                 event.target.value
-                              )
-                            }
+                              );
+                              setRefinementPreview(null);
+                            }}
                           />
                         </label>
                         <label className="grid gap-1.5 text-sm font-medium">
@@ -616,13 +1066,14 @@ export function CreatorIdeaBank({
                             maxLength={2000}
                             disabled={isBusy}
                             className="min-h-20 resize-y"
-                            onChange={event =>
+                            onChange={event => {
                               setIdeaField(
                                 setEditIdea,
                                 "brief",
                                 event.target.value
-                              )
-                            }
+                              );
+                              setRefinementPreview(null);
+                            }}
                           />
                         </label>
                         <label className="grid gap-1.5 text-sm font-medium">
@@ -630,13 +1081,14 @@ export function CreatorIdeaBank({
                           <select
                             value={editIdea.format}
                             disabled={isBusy}
-                            onChange={event =>
+                            onChange={event => {
                               setIdeaField(
                                 setEditIdea,
                                 "format",
                                 event.target.value as IdeaFormat
-                              )
-                            }
+                              );
+                              setRefinementPreview(null);
+                            }}
                             className="h-9 rounded-md border border-[#D8E1EE] bg-white px-3 text-sm"
                           >
                             {formatOptions.map(item => (
@@ -659,6 +1111,22 @@ export function CreatorIdeaBank({
                             ) : null}
                             Save changes
                           </Button>
+                          {isDeveloped && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isBusy || editConflict}
+                              onClick={() => void requestRefinement(row)}
+                            >
+                              {refineDeveloped.isPending ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Sparkles className="h-4 w-4" />
+                              )}{" "}
+                              Update with ViraSquare
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             size="sm"
@@ -668,6 +1136,7 @@ export function CreatorIdeaBank({
                               setEditingId(null);
                               setEditingRevision(null);
                               setEditConflict(false);
+                              setRefinementPreview(null);
                             }}
                           >
                             Cancel
@@ -683,19 +1152,124 @@ export function CreatorIdeaBank({
                             editing the latest saved version.
                           </p>
                         )}
+                        {isDeveloped && rowRefinement && (
+                          <section className="rounded-lg border border-[#C9D8F2] bg-[#F7FAFF] p-3">
+                            <p className="text-xs font-bold uppercase tracking-wide text-[#2563EB]">
+                              Refinement preview · not saved
+                            </p>
+                            <h3 className="mt-2 font-serif text-lg">
+                              {rowRefinement.idea.title}
+                            </h3>
+                            <p className="mt-1 text-sm font-medium text-[#52627A]">
+                              {rowRefinement.idea.objective} ·{" "}
+                              {formatLabel(rowRefinement.idea.format)}
+                            </p>
+                            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[#68778D]">
+                              {rowRefinement.idea.brief}
+                            </p>
+                            <Button
+                              type="button"
+                              size="sm"
+                              className="mt-3 bg-[#173B79]"
+                              disabled={isBusy || editConflict}
+                              onClick={() => void acceptRefinement(row)}
+                            >
+                              Use this refinement
+                            </Button>
+                          </section>
+                        )}
                       </div>
                     ) : (
                       <>
-                        <h2 className="mt-2 break-words font-serif text-xl leading-snug">
-                          {row.title}
-                        </h2>
-                        <p className="mt-2 text-sm font-medium text-[#52627A]">
-                          {row.objective}
-                        </p>
-                        <p className="mt-2 break-words text-sm leading-6 text-[#68778D]">
-                          {row.brief}
-                        </p>
-                        {!supported && (
+                        {isRawThought ? (
+                          <>
+                            <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-[#293951]">
+                              {row.rawThought}
+                            </p>
+                            {rowDevelopResult && (
+                              <section className="mt-4 rounded-lg border border-[#C9D8F2] bg-[#F7FAFF] p-3">
+                                <p className="text-xs font-bold uppercase tracking-wide text-[#2563EB]">
+                                  ViraSquare assessment ·{" "}
+                                  {rowDevelopResult.fit.replaceAll("_", " ")}
+                                </p>
+                                <p className="mt-2 text-sm leading-6 text-[#293951]">
+                                  {rowDevelopResult.explanation}
+                                </p>
+                                {rowDevelopResult.clarificationQuestion && (
+                                  <p className="mt-2 rounded-md bg-white px-3 py-2 text-sm leading-5 text-[#52627A]">
+                                    {rowDevelopResult.clarificationQuestion}
+                                  </p>
+                                )}
+                                {rowDevelopResult.ideas.length > 0 && (
+                                  <div className="mt-3 grid gap-2">
+                                    {rowDevelopResult.ideas.map(
+                                      (suggestion, index) => (
+                                        <article
+                                          key={`${suggestion.title}-${index}`}
+                                          className="rounded-md border border-[#D8E1EE] bg-white p-3"
+                                        >
+                                          <h3 className="font-serif text-lg">
+                                            {suggestion.title}
+                                          </h3>
+                                          <p className="mt-1 text-xs font-medium text-[#52627A]">
+                                            {suggestion.objective} ·{" "}
+                                            {formatLabel(suggestion.format)}
+                                          </p>
+                                          <p className="mt-2 whitespace-pre-wrap text-sm leading-5 text-[#68778D]">
+                                            {suggestion.brief}
+                                          </p>
+                                          <Button
+                                            type="button"
+                                            size="sm"
+                                            className="mt-3 bg-[#173B79]"
+                                            disabled={
+                                              isBusy ||
+                                              rowDevelopResult.fit !== "ready"
+                                            }
+                                            onClick={() =>
+                                              void chooseDevelopedIdea(
+                                                row,
+                                                suggestion,
+                                                index
+                                              )
+                                            }
+                                          >
+                                            Select this direction
+                                          </Button>
+                                        </article>
+                                      )
+                                    )}
+                                  </div>
+                                )}
+                                <p className="mt-3 text-xs leading-5 text-[#718097]">
+                                  Directions stay here temporarily until you
+                                  select one. This assessment uses your saved
+                                  thought and Creator profile only; it is not
+                                  audience research.
+                                </p>
+                              </section>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <h2 className="mt-2 break-words font-serif text-xl leading-snug">
+                              {row.title}
+                            </h2>
+                            <p className="mt-2 text-sm font-medium text-[#52627A]">
+                              {row.objective}
+                            </p>
+                            <p className="mt-2 break-words text-sm leading-6 text-[#68778D]">
+                              {row.brief}
+                            </p>
+                            {isDeveloped && row.sourceIdeaId != null && (
+                              <p className="mt-2 text-xs text-[#718097]">
+                                Developed from thought #{row.sourceIdeaId} at
+                                revision {row.sourceIdeaRevision}.
+                              </p>
+                            )}
+                          </>
+                        )}
+                        {!isRawThought && !supported && (
                           <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-950">
                             This format is no longer in your preferred formats.
                             You can still read and archive this idea, and open
@@ -704,7 +1278,7 @@ export function CreatorIdeaBank({
                           </p>
                         )}
                         <div className="mt-4 flex flex-wrap gap-2">
-                          {row.kitId !== null ? (
+                          {!isRawThought && row.kitId !== null ? (
                             <Button
                               type="button"
                               size="sm"
@@ -714,7 +1288,9 @@ export function CreatorIdeaBank({
                             >
                               <BookOpen className="h-4 w-4" /> Open kit
                             </Button>
-                          ) : row.status === "active" && supported ? (
+                          ) : !isRawThought &&
+                            row.status === "active" &&
+                            supported ? (
                             <Button
                               type="button"
                               size="sm"
@@ -732,16 +1308,48 @@ export function CreatorIdeaBank({
                           ) : null}
                           {row.status === "active" ? (
                             <>
-                              {supported && (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={isBusy}
-                                  onClick={() => beginEdit(row)}
-                                >
-                                  Edit
-                                </Button>
+                              {isRawThought ? (
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isBusy}
+                                    onClick={() => beginThoughtEdit(row)}
+                                  >
+                                    Edit thought
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isBusy || !formatOptions.length}
+                                    onClick={() => {
+                                      setDevelopingThoughtId(current =>
+                                        current === row.id ? null : row.id
+                                      );
+                                      setDevelopResult(null);
+                                      setDevelopFormat(
+                                        formatOptions[0]?.id ?? ""
+                                      );
+                                    }}
+                                  >
+                                    <Sparkles className="h-4 w-4" /> Develop
+                                    with ViraSquare
+                                  </Button>
+                                </>
+                              ) : (
+                                supported && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isBusy}
+                                    onClick={() => beginEdit(row)}
+                                  >
+                                    Edit
+                                  </Button>
+                                )
                               )}
                               <Button
                                 type="button"
@@ -760,13 +1368,75 @@ export function CreatorIdeaBank({
                               type="button"
                               size="sm"
                               variant="outline"
-                              disabled={isBusy || !supported}
+                              disabled={isBusy || (!isRawThought && !supported)}
                               onClick={() => void changeStatus(row, "active")}
                             >
                               <RotateCcw className="h-4 w-4" /> Restore
                             </Button>
                           )}
                         </div>
+                        {isRawThought && isDevelopingThought && (
+                          <div className="mt-3 rounded-lg border border-[#D8E1EE] bg-[#FBFCFE] p-3">
+                            <label className="grid gap-1.5 text-sm font-medium text-[#293951]">
+                              Choose an output format
+                              <select
+                                value={developFormat}
+                                disabled={isBusy || !formatOptions.length}
+                                onChange={event =>
+                                  setDevelopFormat(
+                                    event.target.value as IdeaFormat | ""
+                                  )
+                                }
+                                className="h-9 rounded-md border border-[#D8E1EE] bg-white px-3 text-sm"
+                              >
+                                <option value="" disabled>
+                                  Select a preferred format
+                                </option>
+                                {formatOptions.map(item => (
+                                  <option key={item.id} value={item.id}>
+                                    {item.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              <Button
+                                type="button"
+                                size="sm"
+                                className="bg-[#173B79]"
+                                disabled={
+                                  isBusy ||
+                                  !developFormat ||
+                                  !isSupported(developFormat, preferredFormats)
+                                }
+                                onClick={() => void requestDevelopment(row)}
+                              >
+                                {develop.isPending ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                  <Sparkles className="h-4 w-4" />
+                                )}{" "}
+                                Assess thought
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setDevelopingThoughtId(null);
+                                  setDevelopResult(null);
+                                }}
+                              >
+                                Close
+                              </Button>
+                            </div>
+                            <p className="mt-2 text-xs leading-5 text-[#718097]">
+                              Nothing happens until you ask for an assessment.
+                              This creates no kit or Calendar task.
+                            </p>
+                          </div>
+                        )}
                       </>
                     )}
                   </article>
@@ -790,7 +1460,7 @@ export function CreatorIdeaBank({
                 >
                   <ChevronLeft className="h-4 w-4" /> Previous
                 </Button>
-                {list.data?.nextCursor != null && (
+                {hasNextPage && (
                   <Button
                     type="button"
                     variant="outline"

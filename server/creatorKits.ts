@@ -391,15 +391,19 @@ export async function createCreatorKit(
     idea = source.idea;
   }
   if (idea) assertPreferredFormat(ctx.aiProfile, idea.format);
-  let sourceKey = calendarIdeaId !== null
-    ? `calendar:${calendarIdeaId}`
-    : source.source === "alternative"
-      ? `alternative:${createHash("sha256").update(JSON.stringify(idea)).digest("hex")}`
-      : "";
+  let sourceKey =
+    calendarIdeaId !== null
+      ? `calendar:${calendarIdeaId}`
+      : source.source === "alternative"
+        ? `alternative:${createHash("sha256").update(JSON.stringify(idea)).digest("hex")}`
+        : "";
   const reservation = await ctx.database.transaction(async transaction => {
     // Serialize first kit creation under the existing workspace-owned profile row, not a Business row.
     const [lockedProfile] = await transaction
-      .select({ workspaceId: creatorProfiles.workspaceId, preferredFormats: creatorProfiles.preferredFormats })
+      .select({
+        workspaceId: creatorProfiles.workspaceId,
+        preferredFormats: creatorProfiles.preferredFormats,
+      })
       .from(creatorProfiles)
       .where(eq(creatorProfiles.workspaceId, ctx.workspaceId))
       .limit(1)
@@ -409,32 +413,65 @@ export async function createCreatorKit(
       const [savedIdea] = await transaction
         .select()
         .from(creatorIdeaBank)
-        .where(and(
-          eq(creatorIdeaBank.id, source.ideaId),
-          eq(creatorIdeaBank.workspaceId, ctx.workspaceId)
-        ))
+        .where(
+          and(
+            eq(creatorIdeaBank.id, source.ideaId),
+            eq(creatorIdeaBank.workspaceId, ctx.workspaceId)
+          )
+        )
         .limit(1)
         .for("update");
       if (!savedIdea) throw notFound();
+      if (savedIdea.entryType === "raw_thought")
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message:
+            "Develop and select an idea before creating a kit from a raw thought.",
+        });
+      const savedFields =
+        savedIdea.title &&
+        savedIdea.objective &&
+        savedIdea.format &&
+        savedIdea.brief
+          ? {
+              title: savedIdea.title,
+              objective: savedIdea.objective,
+              format: savedIdea.format,
+              brief: savedIdea.brief,
+            }
+          : null;
+      if (!savedFields)
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "This saved idea is incomplete and cannot create a kit.",
+        });
       if (savedIdea.status !== "active")
-        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Restore this saved idea before creating a kit." });
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Restore this saved idea before creating a kit.",
+        });
       if (savedIdea.revision !== source.expectedRevision)
-        throw conflict("This saved idea changed. Refresh it before creating a kit.");
+        throw conflict(
+          "This saved idea changed. Refresh it before creating a kit."
+        );
       let preferredFormats: string[] = [];
       try {
-        const parsed: unknown = JSON.parse(lockedProfile.preferredFormats ?? "[]");
-        if (Array.isArray(parsed)) preferredFormats = parsed.filter((item): item is string => typeof item === "string");
+        const parsed: unknown = JSON.parse(
+          lockedProfile.preferredFormats ?? "[]"
+        );
+        if (Array.isArray(parsed))
+          preferredFormats = parsed.filter(
+            (item): item is string => typeof item === "string"
+          );
       } catch {
         preferredFormats = [];
       }
-      if (!preferredFormats.includes(savedIdea.format))
-        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "Choose a format from your saved Creator preferences." });
-      idea = {
-        title: savedIdea.title,
-        objective: savedIdea.objective,
-        format: savedIdea.format,
-        brief: savedIdea.brief,
-      };
+      if (!preferredFormats.includes(savedFields.format))
+        throw new TRPCError({
+          code: "PRECONDITION_FAILED",
+          message: "Choose a format from your saved Creator preferences.",
+        });
+      idea = savedFields;
       ideaBankId = savedIdea.id;
       ideaBankRevision = savedIdea.contentRevision;
       sourceKey = `idea_bank:${savedIdea.id}:${savedIdea.contentRevision}`;

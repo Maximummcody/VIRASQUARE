@@ -113,4 +113,43 @@ Ideas, assets/kits, versions, publications, and Audience Signals are distinct co
 
 ## Change control
 
-Groups 2, 3, 4 and 5 are authorized only within their exact bounds above. Group 5 extends transient alternatives only when the Creator explicitly saves them and adds a separate Bank kit source; all earlier preservation rules remain. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Later groups still require their own impact explanation and approval.
+Groups 2–6 and Group 7 are authorized only within their exact bounds in this document. Complete, verify and push revised Group 6 before implementing Group 7. Group 5 extends transient alternatives only when the Creator explicitly saves them and adds a separate Bank kit source; Group 6 adds saved rough thoughts and explicitly selected developed ideas; Group 7 adds manual Audience Signals as optional, explicitly selected development context. All earlier preservation rules remain. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Groups beyond these still require their own impact explanation and approval.
+
+## Group 6: approved Creator Idea Development
+
+- Extend the Idea Bank so a Creator can save their own rough thought in their own words without first supplying a title, objective, format, or brief. Saving a thought is storage only: no AI call, kit, Calendar entry, or silent rewrite. Keep G5 structured manual ideas and explicitly saved alternatives working as they do today.
+- From an active saved thought, the Creator can explicitly choose “Develop with ViraSquare,” select one currently preferred output format, and ask the existing Creator content engine to assess whether the thought can be turned into that format using only the Creator profile and the saved thought. The response may explain that the thought needs clarification or is not suitable for the selected supported format; do not claim audience validation, trends, or research.
+- When suitable, return a small bounded set of distinct, structured content directions. The Creator explicitly selects one; that selection becomes a separate developed Idea Bank entry linked to the source thought and source revision. Preserve both the original thought and the selected direction. Unselected suggestions remain transient.
+- The Creator can edit the selected developed idea before kit creation. An explicit “Update with ViraSquare” action may regenerate/refine its content from the edited direction. Saving a user edit alone does not trigger AI. All changes are revision-fenced.
+- Create a Creator kit only after explicit selection of a saved developed idea, using the existing kit/version engine and an immutable snapshot of the exact selected idea revision. A captured raw thought cannot be used directly as a kit source. Later edits to the source thought or developed idea do not alter existing kits/history.
+- The workflow stays unscheduled. It does not rewrite Calendar plans, automatically publish, create media, or change the existing Make Something Different alternative path. Existing supported, fully structured Idea Bank rows retain their direct create/open-kit action.
+- Preserve authenticated Creator-workspace ownership, saved format preferences, strict bounded AI validation, no Business context, no untrusted-input instruction following, and no unsupported claims. Add additive Creator-only schema/API/UI changes and validate only in isolated databases. Do not perform carousel visual/output refinement.
+
+### Group 6 acceptance criteria
+
+1. A rough thought can be saved and later edited, searched, archived, and restored without requiring structured content fields or calling AI.
+2. Developing a thought is explicit, format-preference checked, bounded and revision-fenced; owner/profile/source are revalidated server-side before any provider call. Fit feedback and directions use only the supplied Creator profile and thought, without unsupported claims.
+3. Unselected directions are not persisted. Selecting one creates a distinct developed Bank entry linked to the exact source thought revision; original thought and developed idea remain separately readable/editable.
+4. Creator edits to the developed direction are explicit; requesting AI refinement is a separate action. Stale edits cannot overwrite newer revisions.
+5. Only an active owned, supported developed idea can create a kit. The kit/version snapshot is immutable and unaffected by later source or developed-idea edits. Existing structured Bank, Calendar, alternative, short-video, carousel, Library and Business paths remain compatible.
+6. Isolated migration replay/preservation tests, focused API/prompt/persistence/ownership/UI tests, TypeScript, production build and diff checks pass. No shared/live DDL, provider-paid live generation, release or deployment.
+7. Commit and push only to the existing feature branch.
+
+## Group 7: approved manual Creator Audience Signals
+
+- Add a separate Creator-only place to save short, Creator-written summaries of audience questions or feedback, with a source category (question, comment, poll, conversation, other) and optional observation date. Do not collect/import social data automatically.
+- Do not store copied raw conversations, usernames, handles, profile links, attachments or personal contact details. Explain in the UI that the Creator should summarize feedback and omit identifying details.
+- Creators can search/filter and browse active/archived signals, edit with revision fencing, archive/restore, or permanently delete a signal after confirmation. Signal CRUD never calls AI.
+- During Idea Development only, the Creator may explicitly select a bounded number of active signals as optional context. The server resolves them within the authenticated Creator workspace and sends only those user-selected summaries to the existing idea-development provider call. Without selected signals, Group 6 behavior is unchanged.
+- Do not attach signal rows or signal snapshots to saved ideas, kits, versions or the Library. Permanent deletion removes the signal from future selection but does not erase or alter already-created ideas/kits/versions; explain this plainly. Do not represent a few notes as verified, representative, or predictive audience research.
+- Preserve all G6 ownership, prompt-injection, data-minimization, no-automatic-Calendar, no-publishing, no-Business-change and feature-branch-only boundaries. Use isolated DB migration/preservation and focused regression checks; no live collection, publication or release.
+
+### Group 7 acceptance criteria
+
+1. A Creator can manually create, view, search/filter, edit, archive, restore and permanently delete only their own signals; foreign IDs/workspaces and Business contexts are denied.
+2. Signal CRUD makes no AI or external social call. No automatic social collection, raw conversation import, usernames, links or attachments are stored.
+3. Only explicitly selected active signals can inform idea development; server verifies ownership/status and bounds selection before provider spend. No selected signal leaves G6 behavior unchanged.
+4. Signals are not persisted into generated ideas/kits/version records. Deletion removes future use and never deletes or mutates existing user-selected content.
+5. Strict API validation, privacy/deletion/ownership/AI-context tests, isolated migration and Business preservation, TypeScript, build and diff checks pass; only the existing feature branch is committed/pushed.
+
+**Approval update:** The user approved revised Group 6 Creator Idea Development and also approved implementing the previously proposed Audience Signals feature afterward as Group 7, within the boundaries above. All other change-control limits remain; later groups still require their own approval.

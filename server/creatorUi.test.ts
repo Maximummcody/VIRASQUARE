@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   auth: { loading: false, isAuthenticated: true },
   location: "/creator",
+  locationSearch: "",
   creatorProfile: {
     isLoading: true,
     isError: false,
@@ -61,6 +62,13 @@ const mocks = vi.hoisted(() => ({
     data: undefined as any,
     refetch: () => Promise.resolve(undefined),
   },
+  creatorPublications: {
+    isLoading: false,
+    isError: false,
+    error: undefined as { message: string } | undefined,
+    data: { items: [] as any[], nextCursor: null as number | null },
+    refetch: () => Promise.resolve(undefined),
+  },
   calls: [] as Array<{ key: string; args: unknown[] }>,
 }));
 
@@ -83,6 +91,7 @@ vi.mock("@/lib/trpc", () => {
       week: { invalidate: noop, setData: noop, refetch: noop },
       library: { invalidate: noop },
       kit: { invalidate: noop },
+      publications: { list: { invalidate: noop } },
       ideaBank: { list: { invalidate: noop } },
       audienceSignals: { list: { invalidate: noop } },
     },
@@ -154,6 +163,15 @@ vi.mock("@/lib/trpc", () => {
             return mocks.creatorKit;
           },
         },
+        publications: {
+          list: {
+            useQuery: (...args: unknown[]) => {
+              record("creator.publications.list", args);
+              return mocks.creatorPublications;
+            },
+          },
+          log: { useMutation: mutation },
+        },
         newKitVersion: { useMutation: mutation },
         retryKitVersion: { useMutation: mutation },
         saveDraft: { useMutation: mutation },
@@ -185,6 +203,7 @@ vi.mock("@/lib/trpc", () => {
 vi.mock("@/_core/hooks/useAuth", () => ({ useAuth: () => mocks.auth }));
 vi.mock("wouter", () => ({
   useLocation: () => [mocks.location, () => undefined],
+  useSearch: () => mocks.locationSearch,
 }));
 // Home's established Business shell is a downstream lazy child; keep the branch observable
 // without pulling its many unrelated data queries into this UI regression test.
@@ -193,6 +212,8 @@ vi.mock("@/components/WorkspaceShell", () => ({
 }));
 
 import { CreatorWorkspace } from "@/components/CreatorWorkspace";
+import { CreatorKits } from "@/components/CreatorKits";
+import { CreatorPublicationForm } from "@/components/CreatorPublicationForm";
 import { WorkspaceSelector } from "@/components/WorkspaceSelector";
 import Home from "@/pages/Home";
 
@@ -300,6 +321,7 @@ beforeEach(() => {
   vi.stubGlobal("React", React);
   mocks.auth = { loading: false, isAuthenticated: true };
   mocks.location = "/creator";
+  mocks.locationSearch = "";
   mocks.creatorProfile.isLoading = true;
   mocks.creatorProfile.isError = false;
   mocks.creatorProfile.error = undefined;
@@ -332,6 +354,10 @@ beforeEach(() => {
   mocks.creatorKit.isError = false;
   mocks.creatorKit.error = undefined;
   mocks.creatorKit.data = undefined;
+  mocks.creatorPublications.isLoading = false;
+  mocks.creatorPublications.isError = false;
+  mocks.creatorPublications.error = undefined;
+  mocks.creatorPublications.data = { items: [], nextCursor: null };
   mocks.calls.length = 0;
 });
 
@@ -551,6 +577,237 @@ describe("Creator and workspace UI regressions", () => {
         /publish|schedule|export|delete/i.test(label)
       )
     ).toBe(false);
+  });
+
+  it("opens the Posted Library tab with honest empty, loading, and error states", () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/library";
+    mocks.locationSearch = "view=posted";
+
+    let markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+    expect(markup).toContain("Posts you’ve logged");
+    expect(markup).toContain("No posts logged yet.");
+    expect(markup).toContain("manual");
+    expect(markup).not.toContain("No kits saved yet.");
+    expect(markup).toMatch(/aria-current="page"[\s\S]*?>Posted/);
+    expect(
+      mocks.calls.find(call => call.key === "creator.publications.list")
+        ?.args[0]
+    ).toEqual({ limit: 20, cursor: undefined });
+
+    mocks.creatorPublications.isLoading = true;
+    markup = renderToStaticMarkup(React.createElement(CreatorKits));
+    expect(markup).toContain("Loading your posted log…");
+
+    mocks.creatorPublications.isLoading = false;
+    mocks.creatorPublications.isError = true;
+    mocks.creatorPublications.error = {
+      message: "Posted service unavailable.",
+    };
+    markup = renderToStaticMarkup(React.createElement(CreatorKits));
+    expect(markup).toContain("Your Posted log could not be loaded.");
+    expect(markup).toContain("Posted service unavailable.");
+    expect(buttonLabels(markup)).toContain("Try again");
+  });
+
+  it("renders manual publication details and safe HTTPS links", () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/library";
+    mocks.locationSearch = "view=posted";
+    mocks.creatorPublications.data = {
+      items: [
+        {
+          id: 91,
+          workspaceId: 12,
+          userId: 3,
+          kitId: 44,
+          versionId: 1,
+          platform: "instagram",
+          publicationDate: "2026-12-24",
+          postUrl: "https://www.instagram.com/p/example/",
+          accountLabel: "Studio channel",
+          createdAt: "2026-12-24T10:00:00.000Z",
+          confirmationMethod: "manual",
+          kitTitle: "A useful short video",
+          format: "short_video_kit",
+          versionNumber: 1,
+        },
+        {
+          id: 92,
+          workspaceId: 12,
+          userId: 3,
+          kitId: 46,
+          versionId: 9,
+          platform: "youtube",
+          publicationDate: "2026-12-23",
+          postUrl: "https://user:secret@youtube.com/watch?v=unsafe",
+          accountLabel: null,
+          createdAt: "2026-12-24T09:00:00.000Z",
+          confirmationMethod: "manual",
+          kitTitle: "A carousel walkthrough",
+          format: "carousel_kit",
+          versionNumber: 3,
+        },
+      ],
+      nextCursor: null,
+    };
+
+    const markup = renderToStaticMarkup(React.createElement(CreatorWorkspace));
+    expect(markup).toContain("Manually confirmed");
+    expect(markup).toContain("Instagram");
+    expect(markup).toContain("Studio channel");
+    expect(markup).toContain("A useful short video");
+    expect(markup).toContain("Version 1");
+    expect(markup).toContain('href="/creator/kit/44?version=1"');
+    expect(markup).toContain('href="/creator/kit/46?version=9"');
+    expect(markup).toContain('href="https://www.instagram.com/p/example/"');
+    expect(markup).toContain('rel="noopener noreferrer"');
+    expect(markup).not.toContain('href="https://user:secret@youtube.com');
+    expect(markup).not.toContain("Platform verified");
+  });
+
+  it("offers Log a post only for a ready active version and causes no provider effects", () => {
+    setCreatorState("completed");
+    mocks.location = "/creator/kit/44";
+    mocks.creatorKit.data = {
+      id: 44,
+      workspaceId: 12,
+      userId: 3,
+      source: "calendar",
+      sourceKey: "calendar:8",
+      calendarIdeaId: 8,
+      title: "A ready short video",
+      objective: "Teach a useful idea",
+      format: "short_video_kit",
+      brief: "Explain the key point.",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      latestVersion: {
+        id: 4,
+        versionNumber: 2,
+        status: "ready",
+        errorCode: null,
+        leaseExpiresAt: null,
+      },
+      latestReadyVersion: { id: 4, versionNumber: 2 },
+      versions: [
+        {
+          id: 4,
+          kitId: 44,
+          workspaceId: 12,
+          versionNumber: 2,
+          status: "ready",
+          hook: "Start with this hook.",
+          script: "A complete spoken script.",
+          filmingGuidance: "Film a close-up.",
+          caption: "Caption text.",
+          errorCode: null,
+          leaseExpiresAt: null,
+          createdAt: "2026-01-02T00:00:00.000Z",
+          updatedAt: "2026-01-02T00:00:00.000Z",
+        },
+      ],
+    };
+
+    let markup = renderToStaticMarkup(
+      React.createElement(CreatorKits, { kitId: 44 })
+    );
+    expect(buttonLabels(markup)).toContain("Log a post");
+    expect(markup).toContain(
+      "A post log is a separate manual confirmation and never publishes for you."
+    );
+    expect(
+      mocks.calls.some(call => call.key === "creator.publications.log")
+    ).toBe(false);
+    expect(mocks.calls.some(call => call.key === "creator.newKitVersion")).toBe(
+      false
+    );
+
+    mocks.creatorKit.data.latestVersion.status = "generating";
+    mocks.creatorKit.data.latestVersion.leaseExpiresAt =
+      "2099-01-01T00:00:00.000Z";
+    mocks.creatorKit.data.versions[0].status = "generating";
+    markup = renderToStaticMarkup(
+      React.createElement(CreatorKits, { kitId: 44 })
+    );
+    expect(buttonLabels(markup)).not.toContain("Log a post");
+    expect(
+      mocks.calls.some(call => call.key === "creator.publications.log")
+    ).toBe(false);
+  });
+
+  it("opens the exact requested older saved version and shows unavailable for a missing version", () => {
+    setCreatorState("completed");
+    mocks.creatorKit.data = {
+      id: 44,
+      workspaceId: 12,
+      userId: 3,
+      source: "calendar",
+      sourceKey: "calendar:8",
+      calendarIdeaId: 8,
+      title: "A versioned short video",
+      objective: "Teach a useful idea",
+      format: "short_video_kit",
+      brief: "Explain the key point.",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-03T00:00:00.000Z",
+      latestVersion: {
+        id: 3,
+        versionNumber: 3,
+        status: "ready",
+        errorCode: null,
+        leaseExpiresAt: null,
+      },
+      latestReadyVersion: { id: 3, versionNumber: 3 },
+      versions: [
+        {
+          id: 3,
+          kitId: 44,
+          workspaceId: 12,
+          versionNumber: 3,
+          status: "ready",
+          hook: "Newest hook, not the requested version.",
+          script: "Newest script.",
+          filmingGuidance: "Newest guidance.",
+          caption: "Newest caption.",
+          errorCode: null,
+          leaseExpiresAt: null,
+          createdAt: "2026-01-03T00:00:00.000Z",
+          updatedAt: "2026-01-03T00:00:00.000Z",
+        },
+        {
+          id: 1,
+          kitId: 44,
+          workspaceId: 12,
+          versionNumber: 1,
+          status: "ready",
+          hook: "Exact older hook.",
+          script: "Exact older script.",
+          filmingGuidance: "Exact older guidance.",
+          caption: "Exact older caption.",
+          errorCode: null,
+          leaseExpiresAt: null,
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    };
+    mocks.locationSearch = "version=1";
+
+    let markup = renderToStaticMarkup(
+      React.createElement(CreatorKits, { kitId: 44 })
+    );
+    expect(markup).toContain("Exact older hook.");
+    expect(markup).not.toContain("Newest hook, not the requested version.");
+    expect(markup).toContain('aria-pressed="true"');
+
+    mocks.locationSearch = "version=999";
+    markup = renderToStaticMarkup(
+      React.createElement(CreatorKits, { kitId: 44 })
+    );
+    expect(markup).toContain("This exact kit version is unavailable.");
+    expect(markup).not.toContain("Newest hook, not the requested version.");
+    expect(buttonLabels(markup)).not.toContain("Log a post");
   });
 
   it("shows a friendly Creator Library error and explicit retry", () => {

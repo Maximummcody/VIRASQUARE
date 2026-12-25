@@ -347,6 +347,67 @@ export const creatorKitSlides = mysqlTable("creator_kit_slides", {
 export type CreatorKit = typeof creatorKits.$inferSelect;
 export type CreatorKitVersion = typeof creatorKitVersions.$inferSelect;
 
+export const creatorPublicationPlatformValues = [
+  "instagram",
+  "tiktok",
+  "youtube",
+  "facebook",
+  "linkedin",
+  "x",
+  "other",
+] as const;
+
+export const creatorPublications = mysqlTable(
+  "creator_publications",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    workspaceId: int("workspaceId").notNull(),
+    userId: int("userId").notNull(),
+    kitId: int("kitId").notNull(),
+    versionId: int("versionId").notNull(),
+    platform: mysqlEnum("platform", creatorPublicationPlatformValues).notNull(),
+    publicationDate: date("publicationDate", { mode: "string" }).notNull(),
+    postUrl: varchar("postUrl", { length: 2048 }),
+    accountLabel: varchar("accountLabel", { length: 100 }),
+    requestKey: varchar("requestKey", { length: 36 }).notNull(),
+    creationHash: varchar("creationHash", { length: 64 }).notNull(),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+  },
+  table => [
+    uniqueIndex("creator_publication_request_idx").on(
+      table.workspaceId,
+      table.requestKey
+    ),
+    index("creator_publication_owner_idx").on(table.workspaceId, table.id),
+    index("creator_publication_version_idx").on(
+      table.workspaceId,
+      table.kitId,
+      table.versionId
+    ),
+    foreignKey({
+      name: "creator_publication_workspace_fk",
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "creator_publication_user_fk",
+      columns: [table.userId],
+      foreignColumns: [users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "creator_publication_version_owner_fk",
+      columns: [table.versionId, table.kitId, table.workspaceId],
+      foreignColumns: [
+        creatorKitVersions.id,
+        creatorKitVersions.kitId,
+        creatorKitVersions.workspaceId,
+      ],
+    }).onDelete("cascade"),
+  ]
+);
+
+export type CreatorPublication = typeof creatorPublications.$inferSelect;
+
 export const contentFormatValues = ["caption", "carousel", "tip", "promo", "story"] as const;
 export const contentStatusValues = ["planned", "completed"] as const;
 export const contentEntryTypeValues = ["calendar", "product_education"] as const;

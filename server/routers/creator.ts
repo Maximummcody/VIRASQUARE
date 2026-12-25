@@ -39,6 +39,14 @@ import {
   setCreatorAudienceSignalStatus,
   updateCreatorAudienceSignal,
 } from "../creatorAudienceSignals";
+import {
+  creatorPublicationListSchema,
+  creatorPublicationLogSchema,
+} from "../../shared/creatorPublications";
+import {
+  listCreatorPublications,
+  logCreatorPublication,
+} from "../creatorPublications";
 
 const unique = <T>(items: T[]) => new Set(items).size === items.length;
 const draft = z
@@ -376,5 +384,13 @@ export const creatorRouter = router({
       .mutation(({ ctx, input }) =>
         deleteCreatorAudienceSignal(ctx.user.id, input)
       ),
+  }),
+  publications: router({
+    log: protectedProcedure
+      .input(creatorPublicationLogSchema)
+      .mutation(({ ctx, input }) => logCreatorPublication(ctx.user.id, input)),
+    list: protectedProcedure
+      .input(creatorPublicationListSchema)
+      .query(({ ctx, input }) => listCreatorPublications(ctx.user.id, input)),
   }),
 });

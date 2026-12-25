@@ -113,7 +113,7 @@ Ideas, assets/kits, versions, publications, and Audience Signals are distinct co
 
 ## Change control
 
-Groups 2–6 and Group 7 are authorized only within their exact bounds in this document. Complete, verify and push revised Group 6 before implementing Group 7. Group 5 extends transient alternatives only when the Creator explicitly saves them and adds a separate Bank kit source; Group 6 adds saved rough thoughts and explicitly selected developed ideas; Group 7 adds manual Audience Signals as optional, explicitly selected development context. All earlier preservation rules remain. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Groups beyond these still require their own impact explanation and approval.
+Groups 2–8 are authorized only within their exact bounds in this document. Group 5 extends transient alternatives only when the Creator explicitly saves them and adds a separate Bank kit source; Group 6 adds saved rough thoughts and explicitly selected developed ideas; Group 7 adds manual Audience Signals as optional, explicitly selected development context; Group 8 adds explicitly confirmed manual publication records linked to ready kit versions. All earlier preservation rules remain except the specifically approved G8 extension to the Creator Library and kit-detail screens. If a wider modification to an existing feature becomes necessary, stop and explain the impact before expanding scope. Groups beyond these still require their own impact explanation and approval.
 
 ## Group 6: approved Creator Idea Development
 
@@ -155,3 +155,23 @@ Groups 2–6 and Group 7 are authorized only within their exact bounds in this d
 5. Strict API validation, privacy/deletion/ownership/AI-context tests, isolated migration and Business preservation, TypeScript, build and diff checks pass; only the existing feature branch is committed/pushed.
 
 **Approval update:** The user approved revised Group 6 Creator Idea Development and also approved implementing the previously proposed Audience Signals feature afterward as Group 7, within the boundaries above. All other change-control limits remain; later groups still require their own approval.
+
+## Group 8: approved Creator Posted Log
+
+- From a selected ready Creator kit version, the Creator can explicitly choose “Log a post” and confirm that they already published content based on that version outside ViraSquare. Require platform and a valid publication date; allow an optional HTTPS post URL and optional account/channel label. Display “Manually confirmed,” never platform-verified or automatically published.
+- Allow separate publication instances for the same version, including repeat posts or different platforms/accounts. Use a stable request UUID and original-payload hash for retry safety; a retry never duplicates a record and reusing the same key with a different payload conflicts.
+- Add a Creator-only Posted view inside the existing Creator Library. Records link back to the exact kit/version used as the starting point, not a duplicated content store. Include literal kit-title search, optional platform filter, bounded cursor pagination, and coherent loading/error/empty states. Keep existing kit browsing/version history intact.
+- A record is a manual claim, not proof that an externally edited video/carousel matches the saved kit. Make this distinction explicit. Kit/version outputs and generation states remain immutable; saving/downloading/copying, dismissing the form, or generating a version never creates a publication record.
+- Add only a Creator-specific publication table with server-derived user/workspace ownership and exact kit/version/workspace FK pairing. Do not reuse or change Business publishing-attempt records, Business Library, Calendar plans, Audience Signals, existing auth/runtime, or generation providers. Logging/listing calls no AI, media or social provider.
+- Do not add social connections, publishing, scheduling, automatic check-ins/reminders, feedback linkage, publication editing/deletion, or carousel output refinement. Later phases need separate approval.
+- Validate schema/migrations and real authenticated API/persistence behavior only in isolated MySQL. Preserve seeded Business rows and all earlier Creator versions. Add focused validation/UI tests, run TypeScript/build/diff checks, and push the existing feature branch to managed origin and the existing configured GitHub backup. No shared/live DDL, main push/merge, checkpoint, deployment or release.
+
+### Group 8 acceptance criteria
+
+1. Explicitly confirmed logging succeeds only for an owned ready version in its exact kit/Creator workspace. Foreign/mismatched versions, non-ready versions, missing confirmation, caller-supplied owner and unauthenticated requests are rejected, including for admins.
+2. Valid dates/platforms and bounded optional fields are validated on the server. URLs are safe HTTPS links without credentials; no network request fetches them. Duplicate concurrent/retried requests create one record; key reuse with a different payload conflicts.
+3. Multiple publication instances remain separate. Posted lists/searches/filters only the owner's records and opens the exact saved version even when a newer version exists. Generation readiness is not replaced by publication status.
+4. Form cancellation, copy/download and new-version generation produce no publication rows. No AI/social/media calls or Calendar/Business/Audience Signals writes occur.
+5. Isolated migration replay, tuple/ownership/idempotency and Business-preservation tests, focused UI validation tests, TypeScript, production build and diff checks pass. Only feature-branch commits/pushes occur.
+
+**G8 approval:** After the scope and screen impact above were explained, the user said “Okay go on” and requested a neat, clean implementation. This authorizes only the described G8 phase, not release or later proposal phases.

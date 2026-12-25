@@ -156,12 +156,12 @@ describe("Creator Audience Signals additive storage", () => {
     });
 
     const journal = JSON.parse(read("meta/_journal.json"));
-    expect(journal.entries.at(-1)).toMatchObject({
+    expect(journal.entries[24]).toMatchObject({
       idx: 24,
       tag: "0024_creator_audience_signals",
     });
     expect(journal.entries.map((entry: { idx: number }) => entry.idx)).toEqual(
-      Array.from({ length: 25 }, (_, index) => index)
+      Array.from({ length: journal.entries.length }, (_, index) => index)
     );
   });
 });

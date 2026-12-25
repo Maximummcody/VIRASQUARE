@@ -176,6 +176,13 @@
       "when": 1798171446892,
       "tag": "0024_creator_audience_signals",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "5",
+      "when": 1798185653396,
+      "tag": "0025_creator_publications",
+      "breakpoints": true
     }
   ]
 }

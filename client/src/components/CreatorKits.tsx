@@ -16,9 +16,11 @@ import {
   Target,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { useLocation } from "wouter";
+import { useLocation, useSearch } from "wouter";
 import { toast } from "sonner";
 import { CreatorCarousel } from "./CreatorCarousel";
+import { CreatorPostedLog } from "./CreatorPostedLog";
+import { CreatorPublicationForm } from "./CreatorPublicationForm";
 import {
   creatorCarouselRendererVersion,
   creatorCarouselSlidesSchema,
@@ -76,6 +78,39 @@ type KitDetail = KitSummary & {
 
 const shell = "min-h-screen bg-[#F4F7FC] pb-10 text-[#15243B]";
 const card = "rounded-xl border border-[#D8E1EE] bg-white p-4 sm:p-5";
+function CreatorLibraryTabs({ selected }: { selected: "kits" | "posted" }) {
+  return (
+    <nav
+      aria-label="Creator Library views"
+      className="mt-5 flex gap-1 border-b border-[#D8E1EE]"
+    >
+      <a
+        href="/creator/library"
+        aria-current={selected === "kits" ? "page" : undefined}
+        className={cn(
+          "border-b-2 px-3 py-2.5 text-sm font-semibold transition-colors",
+          selected === "kits"
+            ? "border-[#2563EB] text-[#173B79]"
+            : "border-transparent text-[#68778D] hover:text-[#173B79]"
+        )}
+      >
+        Kits
+      </a>
+      <a
+        href="/creator/library?view=posted"
+        aria-current={selected === "posted" ? "page" : undefined}
+        className={cn(
+          "border-b-2 px-3 py-2.5 text-sm font-semibold transition-colors",
+          selected === "posted"
+            ? "border-[#2563EB] text-[#173B79]"
+            : "border-transparent text-[#68778D] hover:text-[#173B79]"
+        )}
+      >
+        Posted
+      </a>
+    </nav>
+  );
+}
 function statusLabel(status?: KitStatus | null) {
   if (status === "ready") return "Ready";
   if (status === "generating") return "Preparing";
@@ -172,6 +207,7 @@ function CreatorLibrary() {
           </Button>
         </div>
       </div>
+      <CreatorLibraryTabs selected="kits" />
       {library.isLoading ? (
         <div
           role="status"
@@ -312,7 +348,13 @@ function CreatorLibrary() {
   );
 }
 
-function CreatorKitDetail({ kitId }: { kitId: number }) {
+function CreatorKitDetail({
+  kitId,
+  search,
+}: {
+  kitId: number;
+  search: string;
+}) {
   const [, setLocation] = useLocation();
   const utils = trpc.useUtils();
   const kit = trpc.creator.kit.useQuery({ kitId });
@@ -366,17 +408,39 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
   const [selectedVersionId, setSelectedVersionId] = useState<number | null>(
     null
   );
+  const [selectedVersionSearch, setSelectedVersionSearch] = useState(search);
+  const query = new URLSearchParams(
+    search.startsWith("?") ? search.slice(1) : search
+  );
+  const hasRequestedVersion = query.has("version");
+  const requestedVersionValue = query.get("version");
+  const requestedVersionId =
+    requestedVersionValue && /^\d+$/.test(requestedVersionValue)
+      ? Number(requestedVersionValue)
+      : null;
+  const [publicationFormOpen, setPublicationFormOpen] = useState(false);
   const data = kit.data as KitDetail | undefined;
   const latestReadyId = data?.latestReadyVersion?.id;
   const latestId = data?.latestVersion?.id;
-  const selected = data?.versions.find(
-    version => version.id === selectedVersionId
+  const selected =
+    selectedVersionSearch === search
+      ? data?.versions.find(version => version.id === selectedVersionId)
+      : undefined;
+  const requestedVersion = data?.versions.find(
+    version => version.id === requestedVersionId
   );
+  const explicitVersionUnavailable =
+    selected === undefined &&
+    hasRequestedVersion &&
+    requestedVersion === undefined;
   const activeVersion =
-    selected ??
-    data?.versions.find(version => version.id === latestReadyId) ??
-    data?.versions.find(version => version.id === latestId) ??
-    null;
+    (explicitVersionUnavailable
+      ? null
+      : (selected ??
+        (hasRequestedVersion
+          ? requestedVersion
+          : (data?.versions.find(version => version.id === latestReadyId) ??
+            data?.versions.find(version => version.id === latestId))))) ?? null;
   const latest = data?.latestVersion;
   const isGenerating = latest?.status === "generating";
   const leaseExpiryMs = latest?.leaseExpiresAt
@@ -561,7 +625,20 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
       </section>
       <div className="mt-5 grid gap-5 lg:grid-cols-[minmax(0,1fr)_260px]">
         <section className="min-w-0 space-y-3">
-          {activeVersion ? (
+          {explicitVersionUnavailable ? (
+            <section
+              role="alert"
+              className={cn(card, "border-amber-200 bg-amber-50")}
+            >
+              <p className="font-semibold text-amber-950">
+                This exact kit version is unavailable.
+              </p>
+              <p className="mt-2 text-sm leading-6 text-amber-900">
+                The requested saved version could not be found for this kit. No
+                newer version has been substituted.
+              </p>
+            </section>
+          ) : activeVersion ? (
             activeVersion.status === "ready" ? (
               data.format === "carousel_kit" ? (
                 activeCarouselSlides ? (
@@ -673,7 +750,10 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
                   type="button"
                   key={version.id}
                   aria-pressed={(activeVersion?.id ?? null) === version.id}
-                  onClick={() => setSelectedVersionId(version.id)}
+                  onClick={() => {
+                    setSelectedVersionSearch(search);
+                    setSelectedVersionId(version.id);
+                  }}
                   className={cn(
                     "w-full rounded-lg border p-3 text-left transition",
                     (activeVersion?.id ?? null) === version.id
@@ -697,6 +777,16 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
               )}
             </div>
           </section>
+          {activeVersion?.status === "ready" && (
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full border-[#9BB8E8] text-[#173B79] hover:bg-[#EFF6FF]"
+              onClick={() => setPublicationFormOpen(true)}
+            >
+              Log a post
+            </Button>
+          )}
           <Button
             type="button"
             className="w-full bg-[#173B79] hover:bg-[#204A8D]"
@@ -716,22 +806,52 @@ function CreatorKitDetail({ kitId }: { kitId: number }) {
           </Button>
           <p className="text-xs leading-5 text-[#718097]">
             A new version is created only when you ask. Saved versions cannot be
-            edited, deleted, or published here. Carousel slides can be
+            edited, deleted, or published here. A post log is a separate manual
+            confirmation and never publishes for you. Carousel slides can be
             downloaded individually or together.
           </p>
         </aside>
       </div>
+      {activeVersion?.status === "ready" && (
+        <CreatorPublicationForm
+          key={`${data.id}:${activeVersion.id}`}
+          kitId={data.id}
+          versionId={activeVersion.id}
+          kitTitle={data.title}
+          versionNumber={activeVersion.versionNumber}
+          open={publicationFormOpen}
+          onOpenChange={setPublicationFormOpen}
+        />
+      )}
     </>
   );
 }
 
 export function CreatorKits({ kitId }: { kitId?: number }) {
+  const search = useSearch();
+  const query = new URLSearchParams(
+    search.startsWith("?") ? search.slice(1) : search
+  );
+  const postedView = query.get("view") === "posted";
   return (
     <div className="mt-6">
       {kitId === undefined ? (
-        <CreatorLibrary />
+        postedView ? (
+          <>
+            <div className="mt-1">
+              <p className="text-[10px] font-bold uppercase tracking-[.14em] text-[#2563EB]">
+                CREATOR LIBRARY
+              </p>
+              <h1 className="mt-1 font-serif text-3xl">Your saved work</h1>
+            </div>
+            <CreatorLibraryTabs selected="posted" />
+            <CreatorPostedLog />
+          </>
+        ) : (
+          <CreatorLibrary />
+        )
       ) : (
-        <CreatorKitDetail kitId={kitId} />
+        <CreatorKitDetail kitId={kitId} search={search} />
       )}
     </div>
   );

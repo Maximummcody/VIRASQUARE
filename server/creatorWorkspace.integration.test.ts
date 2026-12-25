@@ -437,16 +437,16 @@ describeIfOptedIn("Creator integration (isolated empty MySQL)", () => {
     };
     const throughLegacySchema = journal.entries.filter(entry => entry.idx < 18);
     const throughIdeaBank = journal.entries.filter(entry => entry.idx <= 22);
-    const fullChain = journal.entries.filter(entry => entry.idx <= 24);
+    const fullChain = journal.entries;
     if (
       throughLegacySchema.length !== 18 ||
       throughIdeaBank.length !== 23 ||
       throughIdeaBank.at(-1)?.tag !== "0022_creator_idea_bank" ||
-      fullChain.length !== 25 ||
-      fullChain.at(-1)?.tag !== "0024_creator_audience_signals"
+      fullChain.length !== 26 ||
+      fullChain.at(-1)?.tag !== "0025_creator_publications"
     ) {
       throw new Error(
-        "Expected the complete migration chain from 0000 through 0024."
+        "Expected the complete migration chain from 0000 through 0025."
       );
     }
 
